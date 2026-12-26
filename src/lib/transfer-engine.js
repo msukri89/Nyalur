@@ -160,7 +160,7 @@ export function sendFiles(conn, files, onProgress) {
 /**
  * Menerima file melalui koneksi PeerJS DataConnection.
  */
-export function receiveFiles(conn, onOffer, onProgress, onFileComplete, onAllComplete) {
+export function receiveFiles(conn, onOffer, onProgress, onFileComplete, onAllComplete, onError) {
   let currentFile = null;
   let chunks = [];
   let receivedSize = 0;
@@ -169,8 +169,31 @@ export function receiveFiles(conn, onOffer, onProgress, onFileComplete, onAllCom
   let startTime = Date.now();
   const receivedFiles = [];
 
+  let finished = false;
+
+  function cleanup() {
+    conn.off('data', handleData);
+    conn.off('close', handleClose);
+    conn.off('error', handleConnectionError);
+  }
+
+  function fail(error) {
+    if (finished) return;
+    finished = true;
+    cleanup();
+    if (onError) onError(error instanceof Error ? error : new Error(String(error || 'Koneksi terputus')));
+  }
+
+  function handleConnectionError(error) {
+    fail(new Error('Koneksi penerimaan bermasalah: ' + (error?.message || error || 'kesalahan tidak diketahui')));
+  }
+
+  function handleClose() {
+    fail(new Error('Pengirim terputus sebelum seluruh file selesai diterima.'));
+  }
+
   function handleData(data) {
-    if (!data || !data.type) return;
+    if (!data || !data.type || finished) return;
 
     switch (data.type) {
       case 'file-offer':
@@ -225,7 +248,8 @@ export function receiveFiles(conn, onOffer, onProgress, onFileComplete, onAllCom
       }
 
       case 'transfer-complete':
-        conn.off('data', handleData);
+        finished = true;
+        cleanup();
         if (onAllComplete) {
           onAllComplete({
             files: receivedFiles,
@@ -238,11 +262,15 @@ export function receiveFiles(conn, onOffer, onProgress, onFileComplete, onAllCom
   }
 
   conn.on('data', handleData);
+  conn.on('close', handleClose);
+  conn.on('error', handleConnectionError);
 
   return {
     accept: () => conn.send({ type: 'accept' }),
     reject: () => {
-      conn.off('data', handleData);
+      if (finished) return;
+      cleanup();
+      finished = true;
       conn.send({ type: 'reject' });
     }
   };
