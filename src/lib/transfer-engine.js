@@ -22,105 +22,138 @@ export function requestNotificationPermission() {
  */
 export function sendFiles(conn, files, onProgress) {
   return new Promise((resolve, reject) => {
-    const fileList = Array.from(files).map(f => ({
+    const selectedFiles = Array.from(files || []);
+    if (!conn || !conn.open) {
+      reject(new Error('Koneksi ke penerima belum siap. Coba hubungkan ulang.'));
+      return;
+    }
+    if (selectedFiles.length === 0) {
+      reject(new Error('Belum ada file yang dipilih.'));
+      return;
+    }
+
+    const fileList = selectedFiles.map(f => ({
       name: f.name,
       size: f.size,
       type: f.type || 'application/octet-stream'
     }));
     const totalSize = fileList.reduce((sum, f) => sum + f.size, 0);
+    let settled = false;
+    let transferStarted = false;
+    let acceptTimer = null;
 
-    conn.send({
-      type: 'file-offer',
-      files: fileList,
-      totalSize: totalSize,
-      deviceName: localStorage.getItem('nyalur-device-name') || 'Unknown'
-    });
-
-    function handleError(err) {
+    function cleanup() {
+      if (acceptTimer) clearTimeout(acceptTimer);
       conn.off('data', handleResponse);
       conn.off('close', handleClose);
-      reject(err || new Error('Koneksi terputus'));
+      conn.off('error', handleConnectionError);
+    }
+
+    function fail(error) {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error instanceof Error ? error : new Error(String(error || 'Transfer gagal')));
+    }
+
+    function handleConnectionError(err) {
+      fail(new Error('Koneksi transfer bermasalah: ' + (err?.message || err || 'kesalahan tidak diketahui')));
     }
 
     function handleClose() {
-      handleError(new Error('Koneksi terputus saat menunggu respons'));
+      fail(new Error('Koneksi terputus sebelum seluruh file selesai dikirim.'));
     }
 
-    conn.on('close', handleClose);
-    conn.on('error', handleError);
-
     async function handleResponse(data) {
-      if (!data || !data.type) return;
+      if (!data || !data.type || settled) return;
 
       if (data.type === 'accept') {
+        if (transferStarted) return;
+        transferStarted = true;
+        if (acceptTimer) clearTimeout(acceptTimer);
         conn.off('data', handleResponse);
 
         try {
           let totalSent = 0;
           const startTime = Date.now();
 
-          for (let i = 0; i < files.length; i++) {
-            const file = files[i];
+          for (let i = 0; i < selectedFiles.length; i++) {
+            if (settled) return;
+            const file = selectedFiles[i];
 
             conn.send({ type: 'file-start', index: i, name: file.name, size: file.size, mimeType: file.type });
 
             const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
-            for (let c = 0; c < totalChunks; c++) {
-              const start = c * CHUNK_SIZE;
-              const end = Math.min(start + CHUNK_SIZE, file.size);
-              const slice = file.slice(start, end);
-              const buffer = await slice.arrayBuffer();
+            for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+              if (settled) return;
+              const chunkStart = chunkIndex * CHUNK_SIZE;
+              const chunkEnd = Math.min(chunkStart + CHUNK_SIZE, file.size);
+              const buffer = await file.slice(chunkStart, chunkEnd).arrayBuffer();
+              if (settled) return;
 
               conn.send({ type: 'chunk', index: i, data: new Uint8Array(buffer) });
-
-              totalSent += (end - start);
+              totalSent += chunkEnd - chunkStart;
 
               if (onProgress) {
                 const elapsed = (Date.now() - startTime) / 1000;
                 onProgress({
                   fileIndex: i,
                   fileName: file.name,
-                  fileProgress: end / file.size,
-                  totalProgress: totalSent / totalSize,
-                  totalSent: totalSent,
-                  totalSize: totalSize,
+                  fileProgress: file.size > 0 ? chunkEnd / file.size : 1,
+                  totalProgress: totalSize > 0 ? totalSent / totalSize : 1,
+                  totalSent,
+                  totalSize,
                   speed: elapsed > 0 ? totalSent / elapsed : 0,
                   elapsed: Date.now() - startTime
                 });
               }
 
-              if (c % YIELD_EVERY === YIELD_EVERY - 1) {
+              if (chunkIndex % YIELD_EVERY === YIELD_EVERY - 1) {
                 await new Promise(r => setTimeout(r, 0));
               }
             }
 
+            if (settled) return;
             conn.send({ type: 'file-end', index: i });
           }
 
+          if (settled) return;
           conn.send({ type: 'transfer-complete' });
-
-          conn.off('close', handleClose);
-          conn.off('error', handleError);
+          settled = true;
+          cleanup();
 
           resolve({
             files: fileList,
-            totalSize: totalSize,
+            totalSize,
             duration: Date.now() - startTime
           });
-
         } catch (err) {
-          reject(err);
+          fail(err);
         }
-
       } else if (data.type === 'reject') {
-        conn.off('data', handleResponse);
-        conn.off('close', handleClose);
-        conn.off('error', handleError);
-        reject(new Error('Transfer ditolak oleh penerima'));
+        fail(new Error('Transfer ditolak oleh penerima.'));
       }
     }
 
+    // Pasang listener sebelum mengirim penawaran agar respons penerima tidak terlewat.
     conn.on('data', handleResponse);
+    conn.on('close', handleClose);
+    conn.on('error', handleConnectionError);
+
+    acceptTimer = setTimeout(() => {
+      fail(new Error('Penerima belum merespons. Pastikan penerima menekan tombol Terima.'));
+    }, 60000);
+
+    try {
+      conn.send({
+        type: 'file-offer',
+        files: fileList,
+        totalSize,
+        deviceName: localStorage.getItem('nyalur-device-name') || 'Unknown'
+      });
+    } catch (err) {
+      fail(new Error('Gagal mengirim permintaan transfer: ' + (err?.message || err)));
+    }
   });
 }
 
