@@ -35,8 +35,10 @@
     deviceName = localStorage.getItem('nyalur-device-name') || '';
     try {
       const result = await peerManager.initAsReceiver();
-      await generateQR(result.roomCode);
+      // Daftarkan penerima koneksi secepat mungkin setelah room siap.
+      // Pembuatan QR tidak boleh menunda pemasangan listener data.
       peerManager.onIncomingConnection(handleIncomingConnection);
+      await generateQR(result.roomCode);
       requestNotificationPermission();
     } catch (e) {
       errorMessage = 'Gagal terhubung ke server: ' + (e.message || e);
@@ -59,6 +61,10 @@
       async (result) => {
         transferResult = result; state = 'complete';
         await addTransfer({ direction: 'received', peerName: offer?.deviceName || 'Unknown', files: result.files.map(f => ({ name: f.name || '', size: f.size || 0 })), totalSize: result.totalSize, duration: result.duration, status: 'completed' });
+      },
+      (error) => {
+        errorMessage = error?.message || 'Koneksi pengirim terputus sebelum transfer selesai.';
+        state = 'error';
       }
     );
   }
