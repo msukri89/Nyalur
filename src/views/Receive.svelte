@@ -61,6 +61,10 @@
       async (result) => {
         transferResult = result; state = 'complete';
         await addTransfer({ direction: 'received', peerName: offer?.deviceName || 'Unknown', files: result.files.map(f => ({ name: f.name || '', size: f.size || 0 })), totalSize: result.totalSize, duration: result.duration, status: 'completed' });
+      },
+      (error) => {
+        errorMessage = error?.message || 'Koneksi pengirim terputus sebelum transfer selesai.';
+        state = 'error';
       }
     );
   }
