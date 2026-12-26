@@ -35,8 +35,10 @@
     deviceName = localStorage.getItem('nyalur-device-name') || '';
     try {
       const result = await peerManager.initAsReceiver();
-      await generateQR(result.roomCode);
+      // Daftarkan penerima koneksi secepat mungkin setelah room siap.
+      // Pembuatan QR tidak boleh menunda pemasangan listener data.
       peerManager.onIncomingConnection(handleIncomingConnection);
+      await generateQR(result.roomCode);
       requestNotificationPermission();
     } catch (e) {
       errorMessage = 'Gagal terhubung ke server: ' + (e.message || e);
