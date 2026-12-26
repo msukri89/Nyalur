@@ -157,14 +157,71 @@ function createPeerManager() {
   }
 
   /**
-   * Connect to a peer by full peer ID
+   * Pastikan koneksi signaling PeerJS ke server benar-benar aktif sebelum
+   * mencoba mencari room. Peer yang disconnected masih bisa hidup, tetapi
+   * tidak dapat mengirim permintaan koneksi sampai reconnect berhasil.
    */
-  function connectTo(remotePeerId) {
-    if (!peerInstance || peerInstance.destroyed) {
-      throw new Error('Perangkat pengirim belum terhubung ke server. Kembali lalu coba lagi.');
+  function ensureSignalingConnection(peer, timeoutMs = 15000) {
+    if (!peer || peer.destroyed) {
+      return Promise.reject(new Error('Koneksi pengirim belum siap. Muat ulang halaman KIRIM FILE.'));
+    }
+    if (peer.open && !peer.disconnected) {
+      update(s => ({ ...s, status: 'connected', error: null }));
+      return Promise.resolve();
     }
 
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timeout);
+        peer.off('open', handleOpen);
+        peer.off('error', handleError);
+        peer.off('disconnected', handleDisconnected);
+      };
+      const finish = (error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (error) reject(error);
+        else resolve();
+      };
+      const handleOpen = () => {
+        update(s => ({ ...s, status: 'connected', error: null }));
+        finish();
+      };
+      const handleError = (err) => {
+        update(s => ({ ...s, status: 'error', error: err?.message || String(err) }));
+        finish(new Error('Gagal menyambungkan kembali ke server PeerJS: ' + (err?.message || err?.type || 'kesalahan server')));
+      };
+      const handleDisconnected = () => {
+        update(s => ({ ...s, status: 'disconnected' }));
+      };
+      const timeout = setTimeout(() => {
+        finish(new Error('Koneksi pengirim ke server PeerJS terputus dan belum pulih. Periksa internet lalu muat ulang halaman.'));
+      }, timeoutMs);
+
+      peer.on('open', handleOpen);
+      peer.on('error', handleError);
+      peer.on('disconnected', handleDisconnected);
+      update(s => ({ ...s, status: 'connecting', error: null }));
+      try {
+        peer.reconnect();
+      } catch (err) {
+        finish(new Error('Tidak dapat memulihkan koneksi server PeerJS: ' + (err?.message || err)));
+      }
+    });
+  }
+
+  /**
+   * Connect to a peer by full peer ID
+   */
+  async function connectTo(remotePeerId) {
     const activePeer = peerInstance;
+    await ensureSignalingConnection(activePeer);
+    if (activePeer !== peerInstance || activePeer.destroyed) {
+      throw new Error('Koneksi pengirim berubah. Muat ulang halaman lalu coba lagi.');
+    }
+
     const conn = activePeer.connect(remotePeerId, {
       reliable: true,
       serialization: 'binary'
