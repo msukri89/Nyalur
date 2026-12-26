@@ -124,9 +124,13 @@ function createPeerManager() {
       });
 
       peerInstance.on('connection', (conn) => {
+        // Pasang listener data segera saat objek koneksi diterima.
+        // Jangan menunggu event "open": pesan pertama dari pengirim bisa tiba
+        // sangat cepat setelah data channel aktif.
+        if (incomingCallback) incomingCallback(conn);
+
         conn.on('open', () => {
           update(s => ({ ...s, connections: [...s.connections, conn] }));
-          if (incomingCallback) incomingCallback(conn);
         });
       });
 
@@ -156,28 +160,68 @@ function createPeerManager() {
    * Connect to a peer by full peer ID
    */
   function connectTo(remotePeerId) {
-    if (!peerInstance) throw new Error('Peer belum diinisialisasi');
+    if (!peerInstance || peerInstance.destroyed) {
+      throw new Error('Perangkat pengirim belum terhubung ke server. Kembali lalu coba lagi.');
+    }
 
-    const conn = peerInstance.connect(remotePeerId, {
+    const activePeer = peerInstance;
+    const conn = activePeer.connect(remotePeerId, {
       reliable: true,
       serialization: 'binary'
     });
 
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        reject(new Error('Tidak ditemukan. Pastikan kode room benar dan penerima sudah siap.'));
-      }, 15000);
+      let settled = false;
 
-      conn.on('open', () => {
+      const cleanup = () => {
         clearTimeout(timeout);
+        conn.off('open', handleOpen);
+        conn.off('error', handleConnectionError);
+        conn.off('close', handleClose);
+        activePeer.off('error', handlePeerError);
+      };
+
+      const fail = (error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        try { conn.close(); } catch { /* ignore cleanup errors */ }
+        reject(error);
+      };
+
+      const handleOpen = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         update(s => ({ ...s, connections: [...s.connections, conn] }));
         resolve(conn);
-      });
+      };
 
-      conn.on('error', (err) => {
-        clearTimeout(timeout);
-        reject(new Error('Koneksi gagal: ' + (err.message || err)));
-      });
+      const handleConnectionError = (err) => {
+        fail(new Error('Koneksi data gagal: ' + (err?.message || err || 'kesalahan tidak diketahui')));
+      };
+
+      const handleClose = () => {
+        fail(new Error('Koneksi ditutup sebelum siap. Pastikan penerima masih membuka Nyalur.'));
+      };
+
+      const handlePeerError = (err) => {
+        if (err?.type === 'peer-unavailable') {
+          fail(new Error('Kode room tidak ditemukan atau penerima belum siap. Periksa kode dan coba lagi.'));
+        }
+      };
+
+      const timeout = setTimeout(() => {
+        fail(new Error('Waktu koneksi habis. Pastikan kedua perangkat online dan penerima masih menampilkan kode room.'));
+      }, 20000);
+
+      conn.on('open', handleOpen);
+      conn.on('error', handleConnectionError);
+      conn.on('close', handleClose);
+      activePeer.on('error', handlePeerError);
+
+      // Menangani kemungkinan koneksi sudah terbuka sebelum listener dipasang.
+      if (conn.open) handleOpen();
     });
   }
 
