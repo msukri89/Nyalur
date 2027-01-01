@@ -14,9 +14,28 @@
 
   const ICE_SERVERS = [
     { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' }
+    { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'stun:stun.relay.metered.ca:80' },
+    {
+      urls: 'turn:global.relay.metered.ca:80',
+      username: 'e328324004ff62bbc486a691',
+      credential: 'KUvthMhuW9QlQDdl'
+    },
+    {
+      urls: 'turn:global.relay.metered.ca:80?transport=tcp',
+      username: 'e328324004ff62bbc486a691',
+      credential: 'KUvthMhuW9QlQDdl'
+    },
+    {
+      urls: 'turn:global.relay.metered.ca:443',
+      username: 'e328324004ff62bbc486a691',
+      credential: 'KUvthMhuW9QlQDdl'
+    },
+    {
+      urls: 'turns:global.relay.metered.ca:443?transport=tcp',
+      username: 'e328324004ff62bbc486a691',
+      credential: 'KUvthMhuW9QlQDdl'
+    }
   ];
 
   const SUN_SVG =
@@ -570,14 +589,14 @@
       if (role === 'receiver') {
         if (iceState === 'checking' && !conn.open) {
           state.recvStage = 'ice';
-          setRecvStatus('waiting', 'Membuka jalur langsung antar perangkat...', true);
+          setRecvStatus('waiting', 'Membuka jalur antar perangkat...', true);
         } else if ((iceState === 'failed' || connState === 'failed') && !conn.open) {
           destroyPeer();
           el.btnRecvConnect.disabled = false;
           el.btnRecvConnect.textContent = 'Hubungkan';
           setRecvStatus(
             'error',
-            'Jaringan memblokir sambungan langsung. Pastikan kedua perangkat di Wi-Fi yang sama.',
+            'Sambungan gagal menembus jaringan. Coba tunggu sebentar lalu tekan Hubungkan lagi.',
             false
           );
         }
@@ -1093,7 +1112,7 @@
         } else if (stage === 'ice') {
           setRecvStatus(
             'error',
-            'Jaringan memblokir sambungan langsung. Pastikan kedua perangkat di Wi-Fi yang sama.',
+            'Sambungan gagal menembus jaringan. Coba tunggu sebentar lalu tekan Hubungkan lagi.',
             false
           );
         } else {
