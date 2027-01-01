@@ -1,8 +1,60 @@
 const CHUNK_SIZE = 512 * 1024;
-const MAX_BUFFERED_BYTES = 1024 * 1024;
+const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 const ACK_TIMEOUT_MS = 10 * 60 * 1000;
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+export async function getConnectionDiagnostics(conn) {
+  const pc = conn && conn.peerConnection;
+  if (!pc || typeof pc.getStats !== 'function') {
+    return { route: 'unknown', label: 'Jalur belum terdeteksi', rttMs: null, bitrateMbps: null };
+  }
+
+  try {
+    const stats = await pc.getStats();
+    let pair = null;
+
+    stats.forEach(report => {
+      if (report.type === 'transport' && report.selectedCandidatePairId) {
+        pair = stats.get(report.selectedCandidatePairId) || pair;
+      }
+    });
+
+    if (!pair) {
+      stats.forEach(report => {
+        if (
+          report.type === 'candidate-pair' &&
+          report.state === 'succeeded' &&
+          (report.nominated || !pair)
+        ) {
+          pair = report;
+        }
+      });
+    }
+
+    if (!pair) {
+      return { route: 'unknown', label: 'Jalur belum terdeteksi', rttMs: null, bitrateMbps: null };
+    }
+
+    const local = stats.get(pair.localCandidateId);
+    const remote = stats.get(pair.remoteCandidateId);
+    const relay = (local && local.candidateType === 'relay') ||
+      (remote && remote.candidateType === 'relay');
+
+    return {
+      route: relay ? 'relay' : 'direct',
+      label: relay ? 'Relay TURN (melewati server)' : 'Langsung P2P',
+      rttMs: Number.isFinite(pair.currentRoundTripTime)
+        ? Math.round(pair.currentRoundTripTime * 1000)
+        : null,
+      bitrateMbps: Number.isFinite(pair.availableOutgoingBitrate)
+        ? Math.round(pair.availableOutgoingBitrate / 100000) / 10
+        : null
+    };
+  } catch {
+    return { route: 'unknown', label: 'Jalur belum terdeteksi', rttMs: null, bitrateMbps: null };
+  }
+}
 
 export function requestNotificationPermission() {
   if (typeof Notification === 'undefined') return Promise.resolve('denied');
@@ -295,7 +347,7 @@ export function receiveFiles(conn, onOffer, onProgress, onFileComplete, onAllCom
 
   conn.on('data', handleData);
   return {
-    accept: () => conn.send({ type: 'accept' }),
+    accept: () => { startTime = Date.now(); conn.send({ type: 'accept' }); },
     reject: () => {
       conn.off('data', handleData);
       conn.send({ type: 'reject' });
