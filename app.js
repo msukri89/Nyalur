@@ -779,4 +779,840 @@
       lastPaint = now;
       const pct = totalBytes > 0 ? Math.min(100, Math.round((totalSent / totalBytes) * 100)) : 100;
       const elapsedSec = Math.max(0.2, (now - startedAt) / 1000);
-      const
+      const speed = totalSent / elapsedSec;
+      el.sendProgressLabel.textContent = label;
+      el.sendProgressPercent.textContent = pct + '%';
+      el.sendProgressBar.style.width = pct + '%';
+      el.sendProgressDetail.textContent =
+        formatBytes(totalSent) + ' / ' + formatBytes(totalBytes) + ' · ' + formatBytes(speed) + '/dtk';
+    };
+
+    try {
+      sendJson({
+        type: 'batch-start',
+        batchId,
+        totalFiles: filesToSend.length,
+        totalBytes
+      });
+
+      for (let i = 0; i < filesToSend.length; i++) {
+        if (state.cancelSend) throw new Error('Pengiriman dibatalkan.');
+        const item = filesToSend[i];
+        const file = item.file;
+        item.status = 'sending';
+        renderSelectedFiles();
+        paintProgress('Mengirim: ' + file.name, true);
+
+        sendJson({
+          type: 'file-start',
+          batchId,
+          index: i,
+          id: item.id,
+          name: file.name,
+          size: file.size,
+          mime: file.type || 'application/octet-stream'
+        });
+
+        let offset = 0;
+        while (offset < file.size) {
+          if (state.cancelSend || !state.conn || !state.conn.open) {
+            throw new Error('Pengiriman dibatalkan.');
+          }
+          await waitForBufferDrain(state.conn);
+          const sliceEnd = Math.min(offset + CHUNK_SIZE, file.size);
+          const chunk = await file.slice(offset, sliceEnd).arrayBuffer();
+          state.conn.send(chunk);
+          offset = sliceEnd;
+          totalSent += chunk.byteLength;
+          paintProgress('Mengirim: ' + file.name, false);
+        }
+
+        const ackPromise = waitForAck(batchId, i);
+        sendJson({
+          type: 'file-end',
+          batchId,
+          index: i,
+          id: item.id,
+          size: file.size
+        });
+        await ackPromise;
+
+        item.status = 'sent';
+        renderSelectedFiles();
+      }
+
+      sendJson({ type: 'batch-end', batchId });
+      paintProgress('Semua file terkirim', true);
+      showToast(filesToSend.length + ' file berhasil dikirim!', 'success');
+
+      saveHistory({
+        id: batchId,
+        direction: 'send',
+        room: state.roomCode,
+        count: filesToSend.length,
+        totalBytes,
+        sampleName: filesToSend[0].file.name,
+        timestamp: Date.now()
+      });
+
+      if (state.conn && state.conn.open) {
+        setSendStatus('connected', 'Penerima terhubung', false);
+      }
+    } catch (err) {
+      if (state.conn && state.conn.open && state.cancelSend) {
+        try {
+          sendJson({ type: 'batch-cancel', batchId });
+        } catch (e) {}
+      }
+      el.sendProgressLabel.textContent = err && err.message ? err.message : 'Pengiriman terhenti.';
+      showToast(err && err.message ? err.message : 'Pengiriman gagal.', 'error');
+      if (state.conn && state.conn.open) {
+        setSendStatus('connected', 'Penerima terhubung', false);
+      }
+    } finally {
+      state.isSending = false;
+      state.ackWaiter = null;
+      el.btnCancelSend.hidden = true;
+      el.btnStartSend.hidden = false;
+      updateSendButtonState();
+    }
+  }
+
+  /* ========== Mode TERIMA ========== */
+
+  function setRecvStatus(mode, text, showDisconnect) {
+    el.recvStatusPill.dataset.state = mode;
+    el.recvStatusText.textContent = text;
+    el.btnRecvDisconnect.hidden = !showDisconnect;
+  }
+
+  function resetReceiveUi() {
+    el.recvConnectCard.hidden = false;
+    el.recvProgressCard.hidden = true;
+    el.recvCompleteCard.hidden = true;
+    el.btnRecvConnect.disabled = false;
+    el.btnRecvConnect.textContent = 'Hubungkan';
+    setRecvStatus('idle', 'Belum terhubung', false);
+  }
+
+  function clearReceivedFiles() {
+    state.receivedFiles.forEach((f) => {
+      if (f.previewUrl) {
+        URL.revokeObjectURL(f.previewUrl);
+      }
+    });
+    state.receivedFiles = [];
+    renderReceivedFiles();
+    el.recvCompleteCard.hidden = true;
+  }
+
+  function openReceiveMode(prefillCode) {
+    destroyPeer();
+    clearReceivedFiles();
+    switchView('receive');
+    resetReceiveUi();
+    if (prefillCode) {
+      const code = extractRoomCode(prefillCode);
+      el.recvCodeInput.value = formatRoomCode(code);
+      if (code.length === 6) {
+        connectToRoom(code);
+      }
+    } else {
+      el.recvCodeInput.value = '';
+    }
+  }
+
+  function connectToRoom(rawInput) {
+    const code = extractRoomCode(rawInput);
+    if (code.length !== 6) {
+      showToast('Kode ruang harus 6 karakter.', 'error');
+      return;
+    }
+    if (typeof window.Peer === 'undefined') {
+      setRecvStatus('error', 'Layanan penghubung belum termuat. Periksa internet Anda.', false);
+      return;
+    }
+
+    destroyPeer();
+    state.roomCode = code;
+    el.recvCodeInput.value = formatRoomCode(code);
+    el.btnRecvConnect.disabled = true;
+    el.btnRecvConnect.textContent = 'Menghubungkan...';
+    setRecvStatus('waiting', 'Menghubungkan ke ruang ' + formatRoomCode(code) + '...', true);
+
+    const peer = new window.Peer({
+      debug: 0,
+      config: { iceServers: ICE_SERVERS }
+    });
+    state.peer = peer;
+
+    state.connectTimer = setTimeout(() => {
+      if (!state.conn || !state.conn.open) {
+        destroyPeer();
+        el.btnRecvConnect.disabled = false;
+        el.btnRecvConnect.textContent = 'Hubungkan';
+        setRecvStatus('error', 'Waktu sambung habis. Pastikan pengirim masih aktif.', false);
+      }
+    }, 18000);
+
+    peer.on('open', () => {
+      if (state.peer !== peer) return;
+      const targetId = PEER_PREFIX + code.toLowerCase();
+      const conn = peer.connect(targetId, {
+        reliable: true,
+        serialization: 'raw'
+      });
+      state.conn = conn;
+
+      conn.on('open', () => {
+        if (state.conn !== conn) return;
+        clearTimers();
+        startHeartbeat(conn);
+        el.recvConnectCard.hidden = true;
+        setRecvStatus('connected', 'Terhubung ke ruang ' + formatRoomCode(code), true);
+        showToast('Berhasil terhubung dengan pengirim!', 'success');
+      });
+
+      conn.on('data', (raw) => {
+        state.incomingQueue = state.incomingQueue
+          .then(() => handleIncomingData(raw))
+          .catch(() => {});
+      });
+
+      conn.on('close', () => {
+        if (state.conn !== conn) return;
+        clearTimers();
+        state.conn = null;
+        state.isReceiving = false;
+        el.recvConnectCard.hidden = false;
+        el.btnRecvConnect.disabled = false;
+        el.btnRecvConnect.textContent = 'Hubungkan';
+        setRecvStatus('idle', 'Koneksi dengan pengirim berakhir.', false);
+      });
+
+      conn.on('error', () => {
+        el.btnRecvConnect.disabled = false;
+        el.btnRecvConnect.textContent = 'Hubungkan';
+        setRecvStatus('error', 'Sambungan terganggu. Silakan coba lagi.', false);
+      });
+    });
+
+    peer.on('error', (err) => {
+      if (state.peer !== peer) return;
+      clearTimers();
+      el.btnRecvConnect.disabled = false;
+      el.btnRecvConnect.textContent = 'Hubungkan';
+      if (err && err.type === 'peer-unavailable') {
+        setRecvStatus('error', 'Ruang tidak ditemukan. Pastikan kode benar & pengirim aktif.', false);
+      } else {
+        setRecvStatus('error', 'Gagal terhubung. Periksa koneksi internet Anda.', false);
+      }
+    });
+  }
+
+  async function handleIncomingData(raw) {
+    if (typeof raw === 'string') {
+      let msg = null;
+      try {
+        msg = JSON.parse(raw);
+      } catch (e) {
+        return;
+      }
+
+      if (msg.type === 'ping') {
+        try {
+          sendJson({ type: 'pong' });
+        } catch (e) {}
+        return;
+      }
+
+      if (msg.type === 'batch-start') {
+        state.isReceiving = true;
+        state.incomingBatch = {
+          batchId: msg.batchId,
+          totalFiles: Number(msg.totalFiles) || 0,
+          totalBytes: Number(msg.totalBytes) || 0,
+          receivedBytes: 0,
+          startedAt: Date.now(),
+          firstFileName: '',
+          receivedCount: 0,
+          lastPaint: 0
+        };
+        el.recvProgressCard.hidden = false;
+        el.recvProgressLabel.textContent = 'Menyiapkan penerimaan...';
+        el.recvProgressPercent.textContent = '0%';
+        el.recvProgressBar.style.width = '0%';
+        el.recvProgressDetail.textContent = '0 B / ' + formatBytes(state.incomingBatch.totalBytes);
+        setRecvStatus('busy', 'Menerima file dari pengirim...', true);
+        return;
+      }
+
+      if (msg.type === 'file-start') {
+        if (state.incomingBatch && !state.incomingBatch.firstFileName) {
+          state.incomingBatch.firstFileName = msg.name;
+        }
+        state.incomingFile = {
+          id: msg.id,
+          index: msg.index,
+          name: msg.name,
+          size: Number(msg.size) || 0,
+          mime: msg.mime || 'application/octet-stream',
+          chunks: [],
+          receivedBytes: 0
+        };
+        el.recvProgressLabel.textContent = 'Menerima: ' + msg.name;
+        return;
+      }
+
+      if (msg.type === 'file-end' && state.incomingFile) {
+        const f = state.incomingFile;
+        const blob = new Blob(f.chunks, { type: f.mime });
+        f.chunks = [];
+
+        const isImage = f.mime.startsWith('image/') && blob.size <= MAX_PREVIEW_BYTES;
+        const previewUrl = isImage ? URL.createObjectURL(blob) : '';
+
+        state.receivedFiles.push({
+          id: f.id + '_' + Date.now(),
+          name: sanitizeFilename(f.name),
+          size: blob.size,
+          mime: f.mime,
+          blob,
+          previewUrl,
+          downloaded: false
+        });
+
+        state.incomingFile = null;
+        if (state.incomingBatch) {
+          state.incomingBatch.receivedCount++;
+          sendJson({
+            type: 'file-ack',
+            batchId: state.incomingBatch.batchId,
+            index: f.index,
+            id: f.id
+          });
+        }
+        renderReceivedFiles();
+        return;
+      }
+
+      if (msg.type === 'batch-end' && state.incomingBatch) {
+        const batch = state.incomingBatch;
+        state.isReceiving = false;
+        state.incomingBatch = null;
+        el.recvProgressPercent.textContent = '100%';
+        el.recvProgressBar.style.width = '100%';
+        el.recvProgressLabel.textContent = 'Semua file selesai diterima!';
+        setRecvStatus('connected', 'Terhubung ke ruang ' + formatRoomCode(state.roomCode), true);
+
+        saveHistory({
+          id: batch.batchId,
+          direction: 'receive',
+          room: state.roomCode,
+          count: batch.receivedCount,
+          totalBytes: batch.totalBytes,
+          sampleName: batch.firstFileName || 'File',
+          timestamp: Date.now()
+        });
+
+        renderReceivedFiles();
+        showToast(batch.receivedCount + ' file siap diunduh!', 'success');
+        return;
+      }
+
+      if (msg.type === 'batch-cancel') {
+        state.isReceiving = false;
+        state.incomingBatch = null;
+        state.incomingFile = null;
+        el.recvProgressLabel.textContent = 'Pengiriman dibatalkan oleh pengirim.';
+        setRecvStatus('connected', 'Terhubung ke ruang ' + formatRoomCode(state.roomCode), true);
+        showToast('Pengirim membatalkan pengiriman.', 'error');
+        return;
+      }
+      return;
+    }
+
+    // Potongan data biner file
+    if (!state.incomingFile) return;
+    let buffer = null;
+    if (raw instanceof ArrayBuffer) {
+      buffer = raw;
+    } else if (ArrayBuffer.isView(raw)) {
+      buffer = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+    } else if (typeof Blob !== 'undefined' && raw instanceof Blob) {
+      buffer = await raw.arrayBuffer();
+    } else {
+      return;
+    }
+
+    state.incomingFile.chunks.push(buffer);
+    state.incomingFile.receivedBytes += buffer.byteLength;
+
+    if (state.incomingBatch) {
+      state.incomingBatch.receivedBytes += buffer.byteLength;
+      const now = Date.now();
+      if (now - state.incomingBatch.lastPaint >= 90 || state.incomingBatch.receivedBytes >= state.incomingBatch.totalBytes) {
+        state.incomingBatch.lastPaint = now;
+        const pct =
+          state.incomingBatch.totalBytes > 0
+            ? Math.min(100, Math.round((state.incomingBatch.receivedBytes / state.incomingBatch.totalBytes) * 100))
+            : 100;
+        const elapsed = Math.max(0.2, (now - state.incomingBatch.startedAt) / 1000);
+        const speed = state.incomingBatch.receivedBytes / elapsed;
+        el.recvProgressPercent.textContent = pct + '%';
+        el.recvProgressBar.style.width = pct + '%';
+        el.recvProgressDetail.textContent =
+          formatBytes(state.incomingBatch.receivedBytes) +
+          ' / ' +
+          formatBytes(state.incomingBatch.totalBytes) +
+          ' · ' +
+          formatBytes(speed) +
+          '/dtk';
+      }
+    }
+  }
+
+  function renderReceivedFiles() {
+    const items = state.receivedFiles;
+    if (items.length === 0) {
+      el.recvCompleteCard.hidden = true;
+      el.recvFileList.innerHTML = '';
+      return;
+    }
+
+    const totalBytes = items.reduce((acc, f) => acc + f.size, 0);
+    el.recvCompleteCard.hidden = false;
+    el.recvSummaryTitle.textContent = items.length + ' file diterima';
+    el.recvSummaryMeta.textContent = 'Total ukuran ' + formatBytes(totalBytes);
+    if (!state.isZipping) {
+      el.btnDownloadAll.disabled = false;
+      el.btnDownloadAll.textContent =
+        items.length === 1 ? 'Unduh File' : 'Unduh Semua (' + items.length + ' File)';
+    }
+
+    el.recvFileList.innerHTML = items
+      .map((f, idx) => {
+        const thumb = f.previewUrl
+          ? '<img src="' + f.previewUrl + '" alt="" loading="lazy" />'
+          : escapeHtml(getFileBadge(f.name, f.mime));
+        return (
+          '<div class="file-item">' +
+            '<div class="file-thumb">' + thumb + '</div>' +
+            '<div class="file-meta">' +
+              '<div class="file-name">' + escapeHtml(f.name) + '</div>' +
+              '<div class="file-sub">' + escapeHtml(formatBytes(f.size)) + (f.downloaded ? ' · Terunduh' : '') + '</div>' +
+            '</div>' +
+            '<button type="button" class="btn btn-secondary btn-sm" data-download-idx="' + idx + '">' +
+              (f.downloaded ? 'Unduh Ulang' : 'Unduh') +
+            '</button>' +
+          '</div>'
+        );
+      })
+      .join('');
+  }
+
+  async function downloadAllReceived() {
+    const items = state.receivedFiles;
+    if (items.length === 0 || state.isZipping) return;
+
+    if (items.length === 1) {
+      const f = items[0];
+      downloadBlob(f.blob, f.name);
+      f.downloaded = true;
+      renderReceivedFiles();
+      showToast('Mengunduh ' + f.name, 'success');
+      return;
+    }
+
+    // Jika alat pembungkus ZIP tersedia, jadikan 1 file .zip instan
+    if (typeof window.JSZip !== 'undefined') {
+      state.isZipping = true;
+      el.btnDownloadAll.disabled = true;
+      el.btnDownloadAll.textContent = 'Menyiapkan ZIP... 0%';
+
+      try {
+        const zip = new window.JSZip();
+        const usedNames = new Set();
+        items.forEach((f) => {
+          zip.file(uniqueFileName(f.name, usedNames), f.blob);
+        });
+
+        const zipBlob = await zip.generateAsync(
+          { type: 'blob', compression: 'STORE' },
+          (meta) => {
+            el.btnDownloadAll.textContent = 'Menyiapkan ZIP... ' + Math.round(meta.percent) + '%';
+          }
+        );
+
+        const zipName = makeZipName();
+        downloadBlob(zipBlob, zipName);
+        items.forEach((f) => {
+          f.downloaded = true;
+        });
+        showToast('Semua ' + items.length + ' file diunduh dalam 1 ZIP!', 'success');
+      } catch (e) {
+        await downloadSequentialFallback(items);
+      } finally {
+        state.isZipping = false;
+        renderReceivedFiles();
+      }
+      return;
+    }
+
+    // Cadangan jika pembungkus ZIP gagal dimuat
+    await downloadSequentialFallback(items);
+  }
+
+  async function downloadSequentialFallback(items) {
+    state.isZipping = true;
+    el.btnDownloadAll.disabled = true;
+    const usedNames = new Set();
+    showToast('Mengunduh ' + items.length + ' file secara berurutan...', '');
+    for (let i = 0; i < items.length; i++) {
+      const f = items[i];
+      el.btnDownloadAll.textContent = 'Mengunduh ' + (i + 1) + '/' + items.length + '...';
+      downloadBlob(f.blob, uniqueFileName(f.name, usedNames));
+      f.downloaded = true;
+      await delay(450);
+    }
+    state.isZipping = false;
+    renderReceivedFiles();
+    showToast('Semua file sudah diproses untuk diunduh.', 'success');
+  }
+
+  /* ========== Pemindai QR ========== */
+
+  function stopScanner() {
+    if (state.scannerRaf) {
+      cancelAnimationFrame(state.scannerRaf);
+      state.scannerRaf = null;
+    }
+    if (state.scannerStream) {
+      state.scannerStream.getTracks().forEach((t) => t.stop());
+      state.scannerStream = null;
+    }
+    el.scannerVideo.srcObject = null;
+  }
+
+  function closeScanner() {
+    stopScanner();
+    el.modalScanner.hidden = true;
+  }
+
+  async function openScanner() {
+    el.modalScanner.hidden = false;
+    el.scannerStatus.textContent = 'Menyalakan kamera...';
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      el.scannerStatus.textContent = 'Kamera tidak tersedia. Gunakan tombol "Pilih Foto QR dari Galeri".';
+      return;
+    }
+    if (typeof window.jsQR === 'undefined') {
+      el.scannerStatus.textContent = 'Pemindai QR belum termuat. Ketik kode ruang secara manual.';
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false
+      });
+      state.scannerStream = stream;
+      el.scannerVideo.srcObject = stream;
+      await el.scannerVideo.play();
+      el.scannerStatus.textContent = 'Arahkan kamera ke kode QR pada layar pengirim.';
+      scanFrameLoop();
+    } catch (e) {
+      el.scannerStatus.textContent = 'Izin kamera ditolak. Gunakan tombol "Pilih Foto QR dari Galeri".';
+    }
+  }
+
+  function scanFrameLoop() {
+    if (!state.scannerStream) return;
+    const video = el.scannerVideo;
+    if (video.readyState === video.HAVE_ENOUGH_DATA) {
+      const canvas = el.scannerCanvas;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const result = window.jsQR(imageData.data, imageData.width, imageData.height, {
+        inversionAttempts: 'dontInvert'
+      });
+      if (result && result.data) {
+        const code = extractRoomCode(result.data);
+        if (code.length === 6) {
+          closeScanner();
+          el.recvCodeInput.value = formatRoomCode(code);
+          connectToRoom(code);
+          return;
+        }
+      }
+    }
+    state.scannerRaf = requestAnimationFrame(scanFrameLoop);
+  }
+
+  function decodeQrImageFile(file) {
+    if (!file || typeof window.jsQR === 'undefined') return;
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const canvas = el.scannerCanvas;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      canvas.width = img.width;
+      canvas.height = img.height;
+      ctx.drawImage(img, 0, 0);
+      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const result = window.jsQR(imageData.data, imageData.width, imageData.height);
+      URL.revokeObjectURL(url);
+      if (result && result.data) {
+        const code = extractRoomCode(result.data);
+        if (code.length === 6) {
+          closeScanner();
+          el.recvCodeInput.value = formatRoomCode(code);
+          connectToRoom(code);
+          return;
+        }
+      }
+      el.scannerStatus.textContent = 'Kode QR tidak terbaca dari foto ini. Coba foto yang lebih jelas.';
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      el.scannerStatus.textContent = 'Foto tidak dapat dibuka.';
+    };
+    img.src = url;
+  }
+
+  /* ========== Event Listeners ========== */
+
+  function bindEvents() {
+    el.btnThemeToggle.addEventListener('click', () => {
+      applyTheme(state.theme === 'dark' ? 'light' : 'dark');
+    });
+
+    el.btnBrandHome.addEventListener('click', () => leaveCurrentView('home'));
+    el.btnGoSend.addEventListener('click', openSendMode);
+    el.btnGoReceive.addEventListener('click', () => openReceiveMode(''));
+    el.btnSendBack.addEventListener('click', () => leaveCurrentView('home'));
+    el.btnRecvBack.addEventListener('click', () => leaveCurrentView('home'));
+
+    el.btnClearHistory.addEventListener('click', () => {
+      openConfirm(
+        'Hapus Riwayat?',
+        'Semua catatan riwayat transfer lokal di perangkat ini akan dihapus.',
+        'Hapus',
+        () => {
+          try {
+            localStorage.removeItem(HISTORY_KEY);
+          } catch (e) {}
+          renderHistory();
+          showToast('Riwayat berhasil dihapus.', 'success');
+        }
+      );
+    });
+
+    // Kirim
+    el.btnCopyCode.addEventListener('click', () =>
+      copyText(state.roomCode, 'Kode ruang disalin: ' + formatRoomCode(state.roomCode))
+    );
+    el.btnCopyLink.addEventListener('click', () =>
+      copyText(buildShareLink(state.roomCode), 'Tautan ruang berhasil disalin!')
+    );
+    el.btnNewRoom.addEventListener('click', () => {
+      if (state.isSending) {
+        showToast('Batalkan pengiriman terlebih dahulu.', 'error');
+        return;
+      }
+      state.roomCode = generateRoomCode();
+      el.sendRoomCode.textContent = formatRoomCode(state.roomCode);
+      renderQrCode(state.roomCode);
+      startSenderPeer();
+    });
+    el.btnSendRetry.addEventListener('click', startSenderPeer);
+
+    el.btnPickFiles.addEventListener('click', (e) => {
+      e.stopPropagation();
+      el.sendFileInput.click();
+    });
+    el.sendDropzone.addEventListener('click', () => el.sendFileInput.click());
+    el.sendDropzone.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        el.sendFileInput.click();
+      }
+    });
+    el.sendDropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      el.sendDropzone.classList.add('is-drag');
+    });
+    el.sendDropzone.addEventListener('dragleave', () => {
+      el.sendDropzone.classList.remove('is-drag');
+    });
+    el.sendDropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      el.sendDropzone.classList.remove('is-drag');
+      if (e.dataTransfer && e.dataTransfer.files) {
+        addSelectedFiles(e.dataTransfer.files);
+      }
+    });
+    el.sendFileInput.addEventListener('change', (e) => {
+      addSelectedFiles(e.target.files);
+      el.sendFileInput.value = '';
+    });
+
+    el.sendFileList.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-remove-idx]');
+      if (!btn || state.isSending) return;
+      const idx = Number(btn.dataset.removeIdx);
+      state.selectedFiles.splice(idx, 1);
+      renderSelectedFiles();
+      updateSendButtonState();
+    });
+
+    el.btnClearSelected.addEventListener('click', () => {
+      if (state.isSending) return;
+      state.selectedFiles = [];
+      renderSelectedFiles();
+      updateSendButtonState();
+    });
+
+    el.btnStartSend.addEventListener('click', startSendingBatch);
+    el.btnCancelSend.addEventListener('click', () => {
+      state.cancelSend = true;
+      if (state.ackWaiter) {
+        state.ackWaiter.reject(new Error('Pengiriman dibatalkan.'));
+        state.ackWaiter = null;
+      }
+    });
+
+    // Terima
+    el.btnRecvConnect.addEventListener('click', () => connectToRoom(el.recvCodeInput.value));
+    el.recvCodeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        connectToRoom(el.recvCodeInput.value);
+      }
+    });
+    el.btnRecvDisconnect.addEventListener('click', () => {
+      if (hasUndownloadedFiles()) {
+        openConfirm(
+          'Putuskan Koneksi?',
+          'Ada file yang belum diunduh. Daftar file masih tetap bisa Anda unduh selama halaman ini tidak ditutup.',
+          'Putuskan',
+          () => {
+            destroyPeer();
+            el.recvConnectCard.hidden = false;
+            el.btnRecvConnect.disabled = false;
+            el.btnRecvConnect.textContent = 'Hubungkan';
+            setRecvStatus('idle', 'Koneksi diputus.', false);
+          }
+        );
+      } else {
+        destroyPeer();
+        el.recvConnectCard.hidden = false;
+        el.btnRecvConnect.disabled = false;
+        el.btnRecvConnect.textContent = 'Hubungkan';
+        setRecvStatus('idle', 'Koneksi diputus.', false);
+      }
+    });
+
+    el.btnDownloadAll.addEventListener('click', downloadAllReceived);
+    el.btnClearReceived.addEventListener('click', () => {
+      if (hasUndownloadedFiles()) {
+        openConfirm(
+          'Bersihkan Daftar?',
+          'Ada file yang belum diunduh. Yakin ingin menghapusnya dari daftar?',
+          'Hapus',
+          () => {
+            clearReceivedFiles();
+            el.recvProgressCard.hidden = true;
+          }
+        );
+      } else {
+        clearReceivedFiles();
+        el.recvProgressCard.hidden = true;
+      }
+    });
+
+    el.recvFileList.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-download-idx]');
+      if (!btn) return;
+      const idx = Number(btn.dataset.downloadIdx);
+      const f = state.receivedFiles[idx];
+      if (!f) return;
+      downloadBlob(f.blob, f.name);
+      f.downloaded = true;
+      renderReceivedFiles();
+    });
+
+    // Scanner
+    el.btnOpenScanner.addEventListener('click', openScanner);
+    el.btnCloseScanner.addEventListener('click', closeScanner);
+    el.modalScanner.addEventListener('click', (e) => {
+      if (e.target === el.modalScanner) closeScanner();
+    });
+    el.btnScanImage.addEventListener('click', () => el.scannerFileInput.click());
+    el.scannerFileInput.addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) decodeQrImageFile(file);
+      el.scannerFileInput.value = '';
+    });
+
+    // Confirm modal
+    el.btnConfirmCancel.addEventListener('click', closeConfirm);
+    el.modalConfirm.addEventListener('click', (e) => {
+      if (e.target === el.modalConfirm) closeConfirm();
+    });
+    el.btnConfirmOk.addEventListener('click', () => {
+      const cb = state.confirmCallback;
+      closeConfirm();
+      if (typeof cb === 'function') cb();
+    });
+
+    // Install PWA
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      state.installPrompt = e;
+      el.btnInstall.hidden = false;
+    });
+    el.btnInstall.addEventListener('click', async () => {
+      if (!state.installPrompt) return;
+      state.installPrompt.prompt();
+      try {
+        await state.installPrompt.userChoice;
+      } catch (e) {}
+      state.installPrompt = null;
+      el.btnInstall.hidden = true;
+    });
+
+    window.addEventListener('beforeunload', (e) => {
+      if (state.isSending || state.isReceiving || hasUndownloadedFiles()) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    });
+  }
+
+  /* ========== Inisialisasi ========== */
+
+  function init() {
+    applyTheme(state.theme);
+    renderHistory();
+    bindEvents();
+
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      });
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const roomParam = params.get('room');
+    if (roomParam && extractRoomCode(roomParam).length === 6) {
+      openReceiveMode(roomParam);
+    }
+  }
+
+  init();
+})();
