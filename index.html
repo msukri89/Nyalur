@@ -139,6 +139,11 @@
               <button type="button" class="btn-link" id="btn-send-retry" hidden>Coba Lagi</button>
             </div>
 
+            <div class="summary-bar" style="gap: 8px; flex-wrap: wrap;">
+              <span class="muted" id="send-route-label">Mode: Jalur langsung saja (tanpa kuota)</span>
+              <button type="button" class="btn-chip" id="btn-send-relay-toggle">Jembatan: Mati</button>
+            </div>
+
             <div class="room-layout">
               <div class="room-info">
                 <span class="label-sm">Kode Ruang</span>
@@ -225,6 +230,19 @@
               <button type="button" class="btn-link danger-text" id="btn-recv-disconnect" hidden>Putuskan</button>
             </div>
 
+            <div class="summary-bar" style="gap: 8px; flex-wrap: wrap;">
+              <span class="muted" id="recv-route-label">Mode: Jalur langsung saja (tanpa kuota)</span>
+              <button type="button" class="btn-chip" id="btn-recv-relay-toggle">Jembatan: Mati</button>
+            </div>
+
+            <div id="recv-folder-bar" class="summary-bar" style="gap: 8px; flex-wrap: wrap;" hidden>
+              <span class="muted" id="recv-folder-label">Simpan file besar? Pilih folder langsung</span>
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-pick-folder">Pilih Folder</button>
+                <button type="button" class="btn-link danger-text" id="btn-clear-folder" hidden>Lepas</button>
+              </div>
+            </div>
+
             <div id="recv-connect-card" class="connect-form">
               <label for="recv-code-input" class="label-sm">Masukkan Kode Ruang atau Tempel Link</label>
               <input
@@ -276,7 +294,7 @@
             <button type="button" class="btn btn-primary btn-block btn-lg" id="btn-download-all">
               Unduh Semua
             </button>
-            <p class="download-hint">Jika lebih dari 1 file, otomatis dikemas menjadi 1 file arsip (.zip) agar praktis.</p>
+            <p class="download-hint" id="recv-download-hint">Jika lebih dari 1 file, otomatis dikemas menjadi 1 file arsip (.zip) agar praktis.</p>
           </div>
 
           <!-- Daftar File Diterima -->
