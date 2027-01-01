@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nyalur-vanilla-v3';
+const CACHE_NAME = 'nyalur-vanilla-v4';
 const ASSETS = [
   './',
   './index.html',
@@ -9,8 +9,8 @@ const ASSETS = [
   './transfer-engine.js',
   './history-db.js',
   './utils.js',
-  './icon-192.png',
-  './icon-512.png'
+  './static/icon-192.png',
+  './static/icon-512.png'
 ];
 
 self.addEventListener('install', event => {
