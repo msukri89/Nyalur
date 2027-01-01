@@ -24,7 +24,24 @@ function createPeerManager() {
   }
   function setDeviceName(name) { const trimmed=(name||'').trim().substring(0,20); if(trimmed){localStorage.setItem('nyalur-device-name',trimmed); update({deviceName:trimmed});} }
   function generateRoomCode(){let code=''; for(let i=0;i<4;i++) code+=CODE_CHARS.charAt(Math.floor(Math.random()*CODE_CHARS.length)); return code;}
-  const peerConfig={debug:0,config:{iceServers:[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'},{urls:'stun:stun2.l.google.com:19302'}]}};
+  // STUN untuk koneksi langsung; TURN Metered menjadi jalur cadangan
+  // ketika jaringan seluler/Wi-Fi tidak mengizinkan koneksi WebRTC langsung.
+  const peerConfig={
+    debug:0,
+    config:{
+      iceServers:[
+        {urls:'stun:stun.l.google.com:19302'},
+        {urls:'stun:stun1.l.google.com:19302'},
+        {urls:'stun:stun2.l.google.com:19302'},
+        {urls:'stun:stun.relay.metered.ca:80'},
+        {urls:'turn:global.relay.metered.ca:80',username:'e328324004ff62bbc486a691',credential:'KUvthMhuW9QlQDdl'},
+        {urls:'turn:global.relay.metered.ca:80?transport=tcp',username:'e328324004ff62bbc486a691',credential:'KUvthMhuW9QlQDdl'},
+        {urls:'turn:global.relay.metered.ca:443',username:'e328324004ff62bbc486a691',credential:'KUvthMhuW9QlQDdl'},
+        {urls:'turns:global.relay.metered.ca:443?transport=tcp',username:'e328324004ff62bbc486a691',credential:'KUvthMhuW9QlQDdl'}
+      ],
+      iceCandidatePoolSize:2
+    }
+  };
 
   function cleanup(){if(peerInstance){try{peerInstance.destroy();}catch{} peerInstance=null;}}
   function init(){return new Promise((resolve,reject)=>{cleanup(); const deviceName=getDeviceName(); update({status:'connecting',error:null,deviceName,roomCode:null}); peerInstance=new Peer(peerConfig); bindEvents(peerInstance,resolve,reject);});}
@@ -43,7 +60,62 @@ function createPeerManager() {
     setTimeout(()=>{if(state.status==='connecting'){const e=new Error('Timeout: tidak bisa terhubung ke server');update({status:'error',error:'Timeout koneksi'});reject(e);}},20000);
   }
   function connectToRoom(code){return connectTo(ROOM_PREFIX+code.toUpperCase().trim());}
-  function connectTo(remotePeerId){if(!peerInstance)throw new Error('Peer belum diinisialisasi'); const conn=peerInstance.connect(remotePeerId,{reliable:true,serialization:'binary'}); return new Promise((resolve,reject)=>{const timeout=setTimeout(()=>reject(new Error('Tidak ditemukan. Pastikan kode room benar dan penerima sudah siap.')),15000); conn.on('open',()=>{clearTimeout(timeout);update({connections:[...state.connections,conn]});resolve(conn);});conn.on('error',err=>{clearTimeout(timeout);reject(new Error('Koneksi gagal: '+(err.message||err)));});});}
+  function connectTo(remotePeerId){
+    if(!peerInstance)throw new Error('Peer belum diinisialisasi');
+    const conn=peerInstance.connect(remotePeerId,{reliable:true,serialization:'binary'});
+    return new Promise((resolve,reject)=>{
+      let settled=false;
+      const detach=()=>{
+        clearTimeout(timeout);
+        conn.off('open',onOpen);
+        conn.off('error',onConnectionError);
+        conn.off('close',onClose);
+        if(peerInstance)peerInstance.off('error',onPeerError);
+      };
+      const fail=err=>{
+        if(settled)return;
+        settled=true;
+        detach();
+        try{conn.close();}catch{}
+        reject(err);
+      };
+      const onOpen=()=>{
+        if(settled)return;
+        settled=true;
+        detach();
+        update({connections:[...state.connections,conn]});
+        resolve(conn);
+      };
+      const onConnectionError=err=>{
+        const kind=err&&err.type?err.type:'unknown';
+        if(kind==='peer-unavailable'){
+          fail(new Error('Kode room tidak ditemukan atau ruang penerima sudah ditutup. Buat kode baru di perangkat penerima.'));
+        }else{
+          fail(new Error('Koneksi WebRTC gagal ('+kind+'). Periksa jaringan kedua perangkat lalu coba lagi.'));
+        }
+      };
+      const onPeerError=err=>{
+        const kind=err&&err.type?err.type:'unknown';
+        if(kind==='network'||kind==='socket-error'||kind==='server-error'){
+          fail(new Error('Koneksi ke server penghubung terputus ('+kind+'). Periksa internet kedua perangkat.'));
+        }
+      };
+      const onClose=()=>fail(new Error('Koneksi ditutup sebelum berhasil terbentuk.'));
+      const timeout=setTimeout(()=>{
+        const iceState=conn.peerConnection&&conn.peerConnection.iceConnectionState
+          ?conn.peerConnection.iceConnectionState:'unknown';
+        if(iceState==='failed'){
+          fail(new Error('Perangkat ditemukan, tetapi jalur jaringan gagal. Jaringan ini mungkin memerlukan koneksi relay TURN.'));
+        }else{
+          fail(new Error('Koneksi belum terbentuk dalam 30 detik. Pastikan kode room masih aktif dan kedua perangkat tetap online.'));
+        }
+      },30000);
+      conn.on('open',onOpen);
+      conn.on('error',onConnectionError);
+      conn.on('close',onClose);
+      peerInstance.on('error',onPeerError);
+    });
+  }
   function onIncomingConnection(cb){incomingCallback=cb;}
   function destroy(){incomingCallback=null;cleanup();state={peer:null,peerId:null,roomCode:null,status:'disconnected',connections:[],error:null,deviceName:''};notify();}
   return {subscribe,init,initAsReceiver,connectTo,connectToRoom,onIncomingConnection,destroy,getDeviceName,setDeviceName,generateRoomCode};
