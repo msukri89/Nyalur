@@ -3,18 +3,28 @@
 
   const THEME_KEY = 'nyalur_theme';
   const HISTORY_KEY = 'nyalur_history_v2';
+  const RELAY_KEY = 'nyalur_use_relay';
   const PEER_PREFIX = 'nyalur-p2p-v2-';
   const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const CHUNK_SIZE = 32 * 1024;
-  const MAX_BUFFER_BYTES = 512 * 1024;
-  const MAX_QUEUE_CHUNKS = 16;
+  const CHUNK_SIZE = 64 * 1024;
+  const MAX_BUFFER_BYTES = 2 * 1024 * 1024;
+  const LOW_BUFFER_BYTES = 1024 * 1024;
+  const MAX_QUEUE_CHUNKS = 64;
   const MAX_PREVIEW_BYTES = 8 * 1024 * 1024;
+  const LARGE_MEMORY_WARN_BYTES = 1.5 * 1024 * 1024 * 1024;
+  const RELAY_WARN_BYTES = 400 * 1024 * 1024;
   const MAX_HISTORY_ITEMS = 30;
   const CONNECT_TIMEOUT_MS = 30000;
 
-  const ICE_SERVERS = [
+  // 3 pencari jalur Google — sama persis dengan versi lama (tanpa kuota)
+  const DIRECT_ICE_SERVERS = [
     { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' }
+  ];
+
+  // Jembatan cadangan Metered (hanya dipakai saat sakelar Jembatan dinyalakan)
+  const RELAY_ICE_SERVERS = [
     { urls: 'stun:stun.relay.metered.ca:80' },
     {
       urls: 'turn:global.relay.metered.ca:80',
@@ -49,9 +59,25 @@
     '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>' +
     '</svg>';
 
+  function readRelayPreference() {
+    try {
+      return localStorage.getItem(RELAY_KEY) === '1';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function supportsDirectoryPicker() {
+    return typeof window.showDirectoryPicker === 'function';
+  }
+
   const state = {
     view: 'home',
     theme: document.documentElement.getAttribute('data-theme') || 'dark',
+    useRelay: readRelayPreference(),
+    connectionRoute: 'idle',
+    routeCheckTimer: null,
+    saveDirHandle: null,
     peer: null,
     conn: null,
     heartbeatTimer: null,
@@ -97,6 +123,8 @@
     btnClearHistory: $('btn-clear-history'),
 
     btnSendBack: $('btn-send-back'),
+    sendRouteLabel: $('send-route-label'),
+    btnSendRelayToggle: $('btn-send-relay-toggle'),
     sendDropzone: $('send-dropzone'),
     sendFileInput: $('send-file-input'),
     btnPickFiles: $('btn-pick-files'),
@@ -122,6 +150,12 @@
     sendProgressDetail: $('send-progress-detail'),
 
     btnRecvBack: $('btn-recv-back'),
+    recvRouteLabel: $('recv-route-label'),
+    btnRecvRelayToggle: $('btn-recv-relay-toggle'),
+    recvFolderBar: $('recv-folder-bar'),
+    recvFolderLabel: $('recv-folder-label'),
+    btnPickFolder: $('btn-pick-folder'),
+    btnClearFolder: $('btn-clear-folder'),
     recvConnectCard: $('recv-connect-card'),
     recvCodeInput: $('recv-code-input'),
     btnRecvConnect: $('btn-recv-connect'),
@@ -138,6 +172,7 @@
     recvSummaryTitle: $('recv-summary-title'),
     recvSummaryMeta: $('recv-summary-meta'),
     btnDownloadAll: $('btn-download-all'),
+    recvDownloadHint: $('recv-download-hint'),
     btnClearReceived: $('btn-clear-received'),
     recvFileList: $('recv-file-list'),
 
@@ -287,7 +322,7 @@
     el.toastContainer.appendChild(node);
     setTimeout(() => {
       node.remove();
-    }, 3400);
+    }, 3600);
   }
 
   function openConfirm(title, message, okLabel, onConfirm) {
@@ -355,6 +390,188 @@
 
   function delay(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  /* ========== Pengaturan Jembatan & Deteksi Jalur ========== */
+
+  function getPeerConfig() {
+    return {
+      debug: 0,
+      config: {
+        iceServers: state.useRelay
+          ? DIRECT_ICE_SERVERS.concat(RELAY_ICE_SERVERS)
+          : DIRECT_ICE_SERVERS
+      }
+    };
+  }
+
+  function renderRelayUi() {
+    const toggleText = state.useRelay ? 'Jembatan: Nyala' : 'Jembatan: Mati';
+    if (el.btnSendRelayToggle) el.btnSendRelayToggle.textContent = toggleText;
+    if (el.btnRecvRelayToggle) el.btnRecvRelayToggle.textContent = toggleText;
+
+    let labelText = state.useRelay
+      ? 'Mode: Boleh pakai jembatan (kuota 500 MB)'
+      : 'Mode: Jalur langsung saja (tanpa kuota)';
+
+    if (state.conn && state.conn.open) {
+      if (state.connectionRoute === 'direct') {
+        labelText = 'Jalur Langsung · Tanpa Kuota';
+      } else if (state.connectionRoute === 'relay') {
+        labelText = 'Lewat Jembatan · Pakai Kuota (maks 500 MB)';
+      } else {
+        labelText = 'Terhubung · Mengecek jalur...';
+      }
+    }
+
+    if (el.sendRouteLabel) el.sendRouteLabel.textContent = labelText;
+    if (el.recvRouteLabel) el.recvRouteLabel.textContent = labelText;
+  }
+
+  async function detectConnectionRoute(conn) {
+    const pc = conn && conn.peerConnection;
+    if (!pc || typeof pc.getStats !== 'function') return 'unknown';
+    try {
+      const stats = await pc.getStats();
+      let activePair = null;
+      stats.forEach((report) => {
+        if (report.type === 'transport' && report.selectedCandidatePairId) {
+          const pair = stats.get(report.selectedCandidatePairId);
+          if (pair) activePair = pair;
+        }
+      });
+      if (!activePair) {
+        stats.forEach((report) => {
+          if (
+            report.type === 'candidate-pair' &&
+            report.state === 'succeeded' &&
+            (report.nominated || !activePair)
+          ) {
+            activePair = report;
+          }
+        });
+      }
+      if (!activePair) return 'unknown';
+      const local = stats.get(activePair.localCandidateId);
+      const remote = stats.get(activePair.remoteCandidateId);
+      const lType = local && local.candidateType ? local.candidateType : '';
+      const rType = remote && remote.candidateType ? remote.candidateType : '';
+      if (lType === 'relay' || rType === 'relay') return 'relay';
+      if (lType || rType) return 'direct';
+      return 'unknown';
+    } catch (e) {
+      return 'unknown';
+    }
+  }
+
+  function scheduleRouteCheck(conn) {
+    if (state.routeCheckTimer) clearTimeout(state.routeCheckTimer);
+    state.connectionRoute = 'unknown';
+    renderRelayUi();
+
+    const check = async () => {
+      if (state.conn !== conn || !conn.open) return;
+      const route = await detectConnectionRoute(conn);
+      if (state.conn !== conn || !conn.open) return;
+      state.connectionRoute = route;
+      renderRelayUi();
+      if (route === 'relay') {
+        showToast('Terhubung lewat jembatan (memakai kuota 500 MB/bln).', '');
+      }
+    };
+
+    check();
+    state.routeCheckTimer = setTimeout(check, 1200);
+  }
+
+  function toggleRelayMode() {
+    if (state.isSending || state.isReceiving) {
+      showToast('Selesaikan atau batalkan proses terlebih dahulu.', 'error');
+      return;
+    }
+    state.useRelay = !state.useRelay;
+    try {
+      localStorage.setItem(RELAY_KEY, state.useRelay ? '1' : '0');
+    } catch (e) {}
+    renderRelayUi();
+
+    if (state.view === 'send') {
+      if (state.conn && state.conn.open) {
+        showToast(
+          state.useRelay
+            ? 'Jembatan dinyalakan. Ruang dibuka ulang agar perubahan berlaku.'
+            : 'Jembatan dimatikan. Ruang dibuka ulang (jalur langsung saja).',
+          ''
+        );
+      } else {
+        showToast(
+          state.useRelay
+            ? 'Jembatan cadangan diaktifkan (khusus file kecil, kuota 500 MB/bln).'
+            : 'Jembatan dimatikan (jalur langsung saja, tanpa kuota).',
+          'success'
+        );
+      }
+      startSenderPeer();
+    } else if (state.view === 'receive') {
+      if (state.conn && state.conn.open) {
+        showToast('Mode diubah. Putuskan lalu hubungkan ulang untuk memakai mode baru.', '');
+      } else {
+        showToast(
+          state.useRelay
+            ? 'Jembatan cadangan diaktifkan (kuota 500 MB/bln).'
+            : 'Jembatan dimatikan (jalur langsung saja, tanpa kuota).',
+          'success'
+        );
+      }
+    }
+  }
+
+  /* ========== Folder Simpan Langsung (Laptop) ========== */
+
+  function renderFolderUi() {
+    if (!el.recvFolderBar) return;
+    if (!supportsDirectoryPicker()) {
+      el.recvFolderBar.hidden = true;
+      return;
+    }
+    el.recvFolderBar.hidden = false;
+    if (state.saveDirHandle) {
+      el.recvFolderLabel.textContent = 'Simpan langsung ke: ' + state.saveDirHandle.name;
+      el.btnPickFolder.textContent = 'Ganti Folder';
+      el.btnClearFolder.hidden = false;
+    } else {
+      el.recvFolderLabel.textContent = 'File besar (6–8 GB)? Simpan langsung ke folder';
+      el.btnPickFolder.textContent = 'Pilih Folder';
+      el.btnClearFolder.hidden = true;
+    }
+  }
+
+  async function chooseSaveFolder() {
+    if (!supportsDirectoryPicker()) return;
+    if (state.isReceiving) {
+      showToast('Tunggu proses terima selesai sebelum mengganti folder.', 'error');
+      return;
+    }
+    try {
+      const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+      state.saveDirHandle = handle;
+      renderFolderUi();
+      showToast('File masuk akan langsung disimpan ke "' + handle.name + '".', 'success');
+    } catch (e) {
+      if (e && e.name !== 'AbortError') {
+        showToast('Folder tidak dapat dipilih.', 'error');
+      }
+    }
+  }
+
+  function clearSaveFolder() {
+    if (state.isReceiving) {
+      showToast('Tunggu proses terima selesai sebelum melepas folder.', 'error');
+      return;
+    }
+    state.saveDirHandle = null;
+    renderFolderUi();
+    showToast('Kembali menyimpan sementara di browser.', '');
   }
 
   /* ========== Penahan Layar Tetap Menyala ========== */
@@ -460,11 +677,13 @@
     } else {
       requestWakeLock();
     }
+    renderRelayUi();
+    renderFolderUi();
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
   function hasUndownloadedFiles() {
-    return state.receivedFiles.some((f) => !f.downloaded);
+    return state.receivedFiles.some((f) => !f.savedToDisk && !f.downloaded);
   }
 
   function leaveCurrentView(targetView) {
@@ -507,6 +726,16 @@
 
   /* ========== Manajemen Koneksi P2P ========== */
 
+  function abortActiveWritable() {
+    if (state.incomingFile && state.incomingFile.writable) {
+      const w = state.incomingFile.writable;
+      state.incomingFile.writable = null;
+      try {
+        w.abort().catch(() => {});
+      } catch (e) {}
+    }
+  }
+
   function clearTimers() {
     if (state.heartbeatTimer) {
       clearInterval(state.heartbeatTimer);
@@ -520,12 +749,18 @@
       clearTimeout(state.reconnectTimer);
       state.reconnectTimer = null;
     }
+    if (state.routeCheckTimer) {
+      clearTimeout(state.routeCheckTimer);
+      state.routeCheckTimer = null;
+    }
   }
 
   function destroyPeer() {
     clearTimers();
+    abortActiveWritable();
     state.cancelSend = true;
     state.recvStage = 'idle';
+    state.connectionRoute = 'idle';
     state.reconnectCount = 0;
     if (state.ackWaiter) {
       state.ackWaiter.reject(new Error('Koneksi ditutup'));
@@ -548,6 +783,7 @@
     state.incomingBatch = null;
     state.incomingFile = null;
     state.incomingQueue = Promise.resolve();
+    renderRelayUi();
   }
 
   function startHeartbeat(conn) {
@@ -591,12 +827,15 @@
           state.recvStage = 'ice';
           setRecvStatus('waiting', 'Membuka jalur antar perangkat...', true);
         } else if ((iceState === 'failed' || connState === 'failed') && !conn.open) {
+          const usedRelay = state.useRelay;
           destroyPeer();
           el.btnRecvConnect.disabled = false;
           el.btnRecvConnect.textContent = 'Hubungkan';
           setRecvStatus(
             'error',
-            'Sambungan gagal menembus jaringan. Coba tunggu sebentar lalu tekan Hubungkan lagi.',
+            usedRelay
+              ? 'Sambungan gagal menembus jaringan. Coba tunggu sebentar lalu tekan Hubungkan lagi.'
+              : 'Jalur langsung terhalang jaringan. Cek Wi-Fi/hotspot, atau nyalakan Jembatan hanya untuk file kecil.',
             false
           );
         }
@@ -605,6 +844,8 @@
           setSendStatus('busy', 'Penerima sedang menyambung...', false);
         } else if ((iceState === 'failed' || connState === 'failed') && !conn.open) {
           state.conn = null;
+          state.connectionRoute = 'idle';
+          renderRelayUi();
           setSendStatus('waiting', 'Penerima gagal terhubung. Menunggu percobaan ulang...', false);
           updateSendButtonState();
         }
@@ -671,6 +912,7 @@
 
     clearTimers();
     state.reconnectCount = 0;
+    state.connectionRoute = 'idle';
     if (state.peer) {
       try {
         state.peer.destroy();
@@ -678,19 +920,14 @@
       state.peer = null;
     }
     state.conn = null;
+    renderRelayUi();
     updateSendButtonState();
     setSendStatus('waiting', 'Menyiapkan ruang...', false);
 
     const peerId = PEER_PREFIX + state.roomCode.toLowerCase();
     let peer = null;
     try {
-      peer = new window.Peer(peerId, {
-        debug: 0,
-        config: {
-          iceServers: ICE_SERVERS,
-          iceCandidatePoolSize: 2
-        }
-      });
+      peer = new window.Peer(peerId, getPeerConfig());
     } catch (e) {
       setSendStatus('error', 'Gagal menyiapkan ruang. Tekan Coba Lagi.', true);
       return;
@@ -742,6 +979,7 @@
       conn.on('open', () => {
         if (state.conn !== conn) return;
         startHeartbeat(conn);
+        scheduleRouteCheck(conn);
         setSendStatus('connected', 'Penerima terhubung', false);
         updateSendButtonState();
         showToast('Perangkat penerima terhubung!', 'success');
@@ -771,7 +1009,9 @@
       conn.on('close', () => {
         if (state.conn !== conn) return;
         state.conn = null;
+        state.connectionRoute = 'idle';
         clearTimers();
+        renderRelayUi();
         if (state.ackWaiter) {
           state.ackWaiter.reject(new Error('Penerima terputus.'));
           state.ackWaiter = null;
@@ -884,7 +1124,13 @@
       (conn && typeof conn.bufferSize === 'number' && conn.bufferSize > MAX_QUEUE_CHUNKS)
     ) {
       if (state.cancelSend || !conn.open) throw new Error('Pengiriman dibatalkan.');
-      await delay(15);
+      await delay(5);
+      if (
+        (!dc || dc.bufferedAmount <= LOW_BUFFER_BYTES) &&
+        (typeof conn.bufferSize !== 'number' || conn.bufferSize <= MAX_QUEUE_CHUNKS / 2)
+      ) {
+        break;
+      }
     }
   }
 
@@ -892,6 +1138,27 @@
     return new Promise((resolve, reject) => {
       state.ackWaiter = { batchId, index, resolve, reject };
     });
+  }
+
+  async function requestSendBatch() {
+    if (!state.conn || !state.conn.open || state.selectedFiles.length === 0 || state.isSending) return;
+    const totalBytes = state.selectedFiles.reduce((acc, item) => acc + item.file.size, 0);
+
+    if (state.connectionRoute === 'relay' && totalBytes >= RELAY_WARN_BYTES) {
+      openConfirm(
+        'Ukuran Melebihi Kuota Jembatan',
+        'Koneksi sedang lewat Jembatan Cadangan (kuota gratis 500 MB/bulan). File sebesar ' +
+          formatBytes(totalBytes) +
+          ' kemungkinan terhenti sebelum selesai. Tetap kirim?',
+        'Tetap Kirim',
+        () => {
+          startSendingBatch();
+        }
+      );
+      return;
+    }
+
+    startSendingBatch();
   }
 
   async function startSendingBatch() {
@@ -1036,6 +1303,8 @@
     el.btnRecvConnect.disabled = false;
     el.btnRecvConnect.textContent = 'Hubungkan';
     setRecvStatus('idle', 'Belum terhubung', false);
+    renderRelayUi();
+    renderFolderUi();
   }
 
   function clearReceivedFiles() {
@@ -1086,13 +1355,7 @@
 
     let peer = null;
     try {
-      peer = new window.Peer({
-        debug: 0,
-        config: {
-          iceServers: ICE_SERVERS,
-          iceCandidatePoolSize: 2
-        }
-      });
+      peer = new window.Peer(getPeerConfig());
     } catch (e) {
       el.btnRecvConnect.disabled = false;
       el.btnRecvConnect.textContent = 'Hubungkan';
@@ -1104,6 +1367,7 @@
     state.connectTimer = setTimeout(() => {
       if (!state.conn || !state.conn.open) {
         const stage = state.recvStage;
+        const usedRelay = state.useRelay;
         destroyPeer();
         el.btnRecvConnect.disabled = false;
         el.btnRecvConnect.textContent = 'Hubungkan';
@@ -1112,7 +1376,9 @@
         } else if (stage === 'ice') {
           setRecvStatus(
             'error',
-            'Sambungan gagal menembus jaringan. Coba tunggu sebentar lalu tekan Hubungkan lagi.',
+            usedRelay
+              ? 'Sambungan gagal menembus jaringan. Coba tunggu sebentar lalu tekan Hubungkan lagi.'
+              : 'Jalur langsung terhalang jaringan. Cek Wi-Fi/hotspot, atau nyalakan Jembatan hanya untuk file kecil.',
             false
           );
         } else {
@@ -1133,7 +1399,7 @@
       const targetId = PEER_PREFIX + code.toLowerCase();
       let conn = null;
       try {
-        conn = peer.connect(targetId, { reliable: true });
+        conn = peer.connect(targetId, { reliable: true, serialization: 'binary' });
       } catch (e) {
         destroyPeer();
         el.btnRecvConnect.disabled = false;
@@ -1149,6 +1415,7 @@
         clearTimers();
         state.recvStage = 'open';
         startHeartbeat(conn);
+        scheduleRouteCheck(conn);
         el.recvConnectCard.hidden = true;
         setRecvStatus('connected', 'Terhubung ke ruang ' + formatRoomCode(code), true);
         showToast('Berhasil terhubung dengan pengirim!', 'success');
@@ -1162,10 +1429,15 @@
 
       conn.on('close', () => {
         if (state.conn !== conn) return;
+        abortActiveWritable();
         clearTimers();
         state.conn = null;
+        state.connectionRoute = 'idle';
         state.isReceiving = false;
+        state.incomingBatch = null;
+        state.incomingFile = null;
         state.recvStage = 'idle';
+        renderRelayUi();
         el.recvConnectCard.hidden = false;
         el.btnRecvConnect.disabled = false;
         el.btnRecvConnect.textContent = 'Hubungkan';
@@ -1227,8 +1499,17 @@
           startedAt: Date.now(),
           firstFileName: '',
           receivedCount: 0,
-          lastPaint: 0
+          lastPaint: 0,
+          usedNames: new Set()
         };
+        if (!state.saveDirHandle && state.incomingBatch.totalBytes > LARGE_MEMORY_WARN_BYTES) {
+          showToast(
+            supportsDirectoryPicker()
+              ? 'File sangat besar. Lain kali pilih Folder agar browser tidak macet.'
+              : 'File sangat besar untuk memori HP. Pastikan layar tetap menyala.',
+            ''
+          );
+        }
         el.recvProgressCard.hidden = false;
         el.recvProgressLabel.textContent = 'Menyiapkan penerimaan...';
         el.recvProgressPercent.textContent = '0%';
@@ -1242,46 +1523,90 @@
         if (state.incomingBatch && !state.incomingBatch.firstFileName) {
           state.incomingBatch.firstFileName = msg.name;
         }
-        state.incomingFile = {
+        const safeName = uniqueFileName(
+          msg.name,
+          state.incomingBatch ? state.incomingBatch.usedNames : new Set()
+        );
+        const fileObj = {
           id: msg.id,
           index: msg.index,
-          name: msg.name,
+          name: sanitizeFilename(msg.name),
+          savedName: safeName,
           size: Number(msg.size) || 0,
           mime: msg.mime || 'application/octet-stream',
           chunks: [],
-          receivedBytes: 0
+          receivedBytes: 0,
+          directToDisk: false,
+          writable: null
         };
+
+        if (state.saveDirHandle) {
+          try {
+            const fileHandle = await state.saveDirHandle.getFileHandle(safeName, { create: true });
+            const writable = await fileHandle.createWritable();
+            fileObj.directToDisk = true;
+            fileObj.writable = writable;
+          } catch (e) {
+            fileObj.directToDisk = false;
+            fileObj.writable = null;
+            showToast('Gagal menulis ke folder pilihan. Beralih ke memori browser.', 'error');
+          }
+        }
+
+        state.incomingFile = fileObj;
         el.recvProgressLabel.textContent = 'Menerima: ' + msg.name;
         return;
       }
 
       if (msg.type === 'file-end' && state.incomingFile) {
         const f = state.incomingFile;
-        const blob = new Blob(f.chunks, { type: f.mime });
-        f.chunks = [];
-
-        const isImage = f.mime.startsWith('image/') && blob.size <= MAX_PREVIEW_BYTES;
-        const previewUrl = isImage ? URL.createObjectURL(blob) : '';
-
-        state.receivedFiles.push({
-          id: f.id + '_' + Date.now(),
-          name: sanitizeFilename(f.name),
-          size: blob.size,
-          mime: f.mime,
-          blob,
-          previewUrl,
-          downloaded: false
-        });
-
         state.incomingFile = null;
+
+        if (f.directToDisk && f.writable) {
+          try {
+            await f.writable.close();
+          } catch (e) {
+            showToast('Ada kendala saat menutup file ' + f.savedName, 'error');
+          }
+          state.receivedFiles.push({
+            id: f.id + '_' + Date.now(),
+            name: f.savedName,
+            size: f.receivedBytes,
+            mime: f.mime,
+            blob: null,
+            previewUrl: '',
+            downloaded: true,
+            savedToDisk: true
+          });
+        } else {
+          const blob = new Blob(f.chunks, { type: f.mime });
+          f.chunks = [];
+
+          const isImage = f.mime.startsWith('image/') && blob.size <= MAX_PREVIEW_BYTES;
+          const previewUrl = isImage ? URL.createObjectURL(blob) : '';
+
+          state.receivedFiles.push({
+            id: f.id + '_' + Date.now(),
+            name: f.name,
+            size: blob.size,
+            mime: f.mime,
+            blob,
+            previewUrl,
+            downloaded: false,
+            savedToDisk: false
+          });
+        }
+
         if (state.incomingBatch) {
           state.incomingBatch.receivedCount++;
-          sendJson({
-            type: 'file-ack',
-            batchId: state.incomingBatch.batchId,
-            index: f.index,
-            id: f.id
-          });
+          try {
+            sendJson({
+              type: 'file-ack',
+              batchId: state.incomingBatch.batchId,
+              index: f.index,
+              id: f.id
+            });
+          } catch (e) {}
         }
         renderReceivedFiles();
         return;
@@ -1307,11 +1632,17 @@
         });
 
         renderReceivedFiles();
-        showToast(batch.receivedCount + ' file siap diunduh!', 'success');
+        showToast(
+          state.saveDirHandle
+            ? batch.receivedCount + ' file selesai disimpan ke folder!'
+            : batch.receivedCount + ' file siap diunduh!',
+          'success'
+        );
         return;
       }
 
       if (msg.type === 'batch-cancel') {
+        abortActiveWritable();
         state.isReceiving = false;
         state.incomingBatch = null;
         state.incomingFile = null;
@@ -1324,7 +1655,9 @@
     }
 
     // Potongan data file
-    if (!state.incomingFile) return;
+    const currentFile = state.incomingFile;
+    if (!currentFile) return;
+
     let buffer = null;
     if (raw instanceof ArrayBuffer) {
       buffer = raw;
@@ -1336,8 +1669,20 @@
       return;
     }
 
-    state.incomingFile.chunks.push(buffer);
-    state.incomingFile.receivedBytes += buffer.byteLength;
+    if (currentFile.directToDisk && currentFile.writable) {
+      try {
+        await currentFile.writable.write(buffer);
+      } catch (e) {
+        currentFile.directToDisk = false;
+        currentFile.writable = null;
+        currentFile.chunks.push(buffer);
+        showToast('Penulisan ke folder terganggu. Sisa file ditampung sementara di browser.', 'error');
+      }
+    } else {
+      currentFile.chunks.push(buffer);
+    }
+
+    currentFile.receivedBytes += buffer.byteLength;
 
     if (state.incomingBatch) {
       state.incomingBatch.receivedBytes += buffer.byteLength;
@@ -1375,13 +1720,27 @@
     }
 
     const totalBytes = items.reduce((acc, f) => acc + f.size, 0);
+    const pendingItems = items.filter((f) => !f.savedToDisk && f.blob);
+
     el.recvCompleteCard.hidden = false;
     el.recvSummaryTitle.textContent = items.length + ' file diterima';
     el.recvSummaryMeta.textContent = 'Total ukuran ' + formatBytes(totalBytes);
-    if (!state.isZipping) {
-      el.btnDownloadAll.disabled = false;
-      el.btnDownloadAll.textContent =
-        items.length === 1 ? 'Unduh File' : 'Unduh Semua (' + items.length + ' File)';
+
+    if (pendingItems.length === 0) {
+      el.btnDownloadAll.hidden = true;
+      el.recvDownloadHint.textContent =
+        'Semua file sudah tersimpan langsung ke folder pilihan Anda.';
+    } else {
+      el.btnDownloadAll.hidden = false;
+      if (!state.isZipping) {
+        el.btnDownloadAll.disabled = false;
+        el.btnDownloadAll.textContent =
+          pendingItems.length === 1
+            ? 'Unduh File'
+            : 'Unduh Semua (' + pendingItems.length + ' File)';
+      }
+      el.recvDownloadHint.textContent =
+        'Jika lebih dari 1 file, otomatis dikemas menjadi 1 file arsip (.zip) agar praktis.';
     }
 
     el.recvFileList.innerHTML = items
@@ -1389,16 +1748,24 @@
         const thumb = f.previewUrl
           ? '<img src="' + f.previewUrl + '" alt="" loading="lazy" />'
           : escapeHtml(getFileBadge(f.name, f.mime));
+        const actionHtml = f.savedToDisk
+          ? '<span class="file-status">Tersimpan</span>'
+          : '<button type="button" class="btn btn-secondary btn-sm" data-download-idx="' + idx + '">' +
+              (f.downloaded ? 'Unduh Ulang' : 'Unduh') +
+            '</button>';
+        const subExtra = f.savedToDisk
+          ? ' · Tersimpan di folder'
+          : f.downloaded
+          ? ' · Terunduh'
+          : '';
         return (
           '<div class="file-item">' +
             '<div class="file-thumb">' + thumb + '</div>' +
             '<div class="file-meta">' +
               '<div class="file-name">' + escapeHtml(f.name) + '</div>' +
-              '<div class="file-sub">' + escapeHtml(formatBytes(f.size)) + (f.downloaded ? ' · Terunduh' : '') + '</div>' +
+              '<div class="file-sub">' + escapeHtml(formatBytes(f.size)) + subExtra + '</div>' +
             '</div>' +
-            '<button type="button" class="btn btn-secondary btn-sm" data-download-idx="' + idx + '">' +
-              (f.downloaded ? 'Unduh Ulang' : 'Unduh') +
-            '</button>' +
+            actionHtml +
           '</div>'
         );
       })
@@ -1406,7 +1773,7 @@
   }
 
   async function downloadAllReceived() {
-    const items = state.receivedFiles;
+    const items = state.receivedFiles.filter((f) => !f.savedToDisk && f.blob);
     if (items.length === 0 || state.isZipping) return;
 
     if (items.length === 1) {
@@ -1589,6 +1956,19 @@
     el.btnSendBack.addEventListener('click', () => leaveCurrentView('home'));
     el.btnRecvBack.addEventListener('click', () => leaveCurrentView('home'));
 
+    if (el.btnSendRelayToggle) {
+      el.btnSendRelayToggle.addEventListener('click', toggleRelayMode);
+    }
+    if (el.btnRecvRelayToggle) {
+      el.btnRecvRelayToggle.addEventListener('click', toggleRelayMode);
+    }
+    if (el.btnPickFolder) {
+      el.btnPickFolder.addEventListener('click', chooseSaveFolder);
+    }
+    if (el.btnClearFolder) {
+      el.btnClearFolder.addEventListener('click', clearSaveFolder);
+    }
+
     el.btnClearHistory.addEventListener('click', () => {
       openConfirm(
         'Hapus Riwayat?',
@@ -1669,7 +2049,7 @@
       updateSendButtonState();
     });
 
-    el.btnStartSend.addEventListener('click', startSendingBatch);
+    el.btnStartSend.addEventListener('click', requestSendBatch);
     el.btnCancelSend.addEventListener('click', () => {
       state.cancelSend = true;
       if (state.ackWaiter) {
@@ -1732,7 +2112,7 @@
       if (!btn) return;
       const idx = Number(btn.dataset.downloadIdx);
       const f = state.receivedFiles[idx];
-      if (!f) return;
+      if (!f || !f.blob) return;
       downloadBlob(f.blob, f.name);
       f.downloaded = true;
       renderReceivedFiles();
@@ -1803,6 +2183,8 @@
 
   function init() {
     applyTheme(state.theme);
+    renderRelayUi();
+    renderFolderUi();
     renderHistory();
     bindEvents();
 
