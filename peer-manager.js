@@ -1,6 +1,6 @@
 import Peer from 'peerjs';
 
-const ROOM_PREFIX = 'nyalur-';
+const ROOM_PREFIX = 'nyalur-direct-v1-';
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 function createPeerManager() {
