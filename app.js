@@ -5,11 +5,12 @@
   const HISTORY_KEY = 'nyalur_history_v2';
   const PEER_PREFIX = 'nyalur-p2p-v2-';
   const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const CHUNK_SIZE = 64 * 1024;
-  const MAX_BUFFER_BYTES = 1024 * 1024;
-  const LOW_BUFFER_BYTES = 512 * 1024;
+  const CHUNK_SIZE = 32 * 1024;
+  const MAX_BUFFER_BYTES = 512 * 1024;
+  const MAX_QUEUE_CHUNKS = 16;
   const MAX_PREVIEW_BYTES = 8 * 1024 * 1024;
   const MAX_HISTORY_ITEMS = 30;
+  const CONNECT_TIMEOUT_MS = 30000;
 
   const ICE_SERVERS = [
     { urls: 'stun:stun.l.google.com:19302' },
@@ -36,8 +37,11 @@
     conn: null,
     heartbeatTimer: null,
     connectTimer: null,
+    reconnectTimer: null,
+    reconnectCount: 0,
     roomCode: '',
     retryAttempts: 0,
+    recvStage: 'idle',
     selectedFiles: [],
     isSending: false,
     cancelSend: false,
@@ -51,7 +55,8 @@
     installPrompt: null,
     scannerStream: null,
     scannerRaf: null,
-    confirmCallback: null
+    confirmCallback: null,
+    wakeLock: null
   };
 
   const $ = (id) => document.getElementById(id);
@@ -171,6 +176,13 @@
     return code.length === 6 ? code.slice(0, 3) + '-' + code.slice(3) : code;
   }
 
+  function cleanCode(text) {
+    return String(text || '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 6);
+  }
+
   function extractRoomCode(raw) {
     const text = String(raw || '').trim();
     if (!text) return '';
@@ -185,13 +197,6 @@
       if (match) return cleanCode(match[1]);
     }
     return cleanCode(text);
-  }
-
-  function cleanCode(text) {
-    return String(text || '')
-      .toUpperCase()
-      .replace(/[^A-Z0-9]/g, '')
-      .slice(0, 6);
   }
 
   function generateRoomCode() {
@@ -263,7 +268,7 @@
     el.toastContainer.appendChild(node);
     setTimeout(() => {
       node.remove();
-    }, 3200);
+    }, 3400);
   }
 
   function openConfirm(title, message, okLabel, onConfirm) {
@@ -331,6 +336,29 @@
 
   function delay(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  /* ========== Penahan Layar Tetap Menyala ========== */
+
+  async function requestWakeLock() {
+    try {
+      if ('wakeLock' in navigator && !state.wakeLock && document.visibilityState === 'visible') {
+        const lock = await navigator.wakeLock.request('screen');
+        state.wakeLock = lock;
+        lock.addEventListener('release', () => {
+          if (state.wakeLock === lock) state.wakeLock = null;
+        });
+      }
+    } catch (e) {}
+  }
+
+  function releaseWakeLock() {
+    if (state.wakeLock) {
+      try {
+        state.wakeLock.release();
+      } catch (e) {}
+      state.wakeLock = null;
+    }
   }
 
   /* ========== Tema ========== */
@@ -408,6 +436,11 @@
     el.viewHome.classList.toggle('is-active', name === 'home');
     el.viewSend.classList.toggle('is-active', name === 'send');
     el.viewReceive.classList.toggle('is-active', name === 'receive');
+    if (name === 'home') {
+      releaseWakeLock();
+    } else {
+      requestWakeLock();
+    }
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
@@ -464,11 +497,17 @@
       clearTimeout(state.connectTimer);
       state.connectTimer = null;
     }
+    if (state.reconnectTimer) {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+    }
   }
 
   function destroyPeer() {
     clearTimers();
     state.cancelSend = true;
+    state.recvStage = 'idle';
+    state.reconnectCount = 0;
     if (state.ackWaiter) {
       state.ackWaiter.reject(new Error('Koneksi ditutup'));
       state.ackWaiter = null;
@@ -508,6 +547,54 @@
       throw new Error('Koneksi terputus.');
     }
     state.conn.send(JSON.stringify(obj));
+  }
+
+  function attachIceWatcher(conn, role) {
+    if (!conn || conn.__nyalurIceWatched) return;
+    const pc = conn.peerConnection;
+    if (!pc) {
+      setTimeout(() => {
+        if (state.conn === conn && !conn.__nyalurIceWatched) {
+          attachIceWatcher(conn, role);
+        }
+      }, 150);
+      return;
+    }
+    conn.__nyalurIceWatched = true;
+
+    const handleState = () => {
+      if (state.conn !== conn) return;
+      const iceState = pc.iceConnectionState;
+      const connState = pc.connectionState;
+
+      if (role === 'receiver') {
+        if (iceState === 'checking' && !conn.open) {
+          state.recvStage = 'ice';
+          setRecvStatus('waiting', 'Membuka jalur langsung antar perangkat...', true);
+        } else if ((iceState === 'failed' || connState === 'failed') && !conn.open) {
+          destroyPeer();
+          el.btnRecvConnect.disabled = false;
+          el.btnRecvConnect.textContent = 'Hubungkan';
+          setRecvStatus(
+            'error',
+            'Jaringan memblokir sambungan langsung. Pastikan kedua perangkat di Wi-Fi yang sama.',
+            false
+          );
+        }
+      } else if (role === 'sender') {
+        if (iceState === 'checking' && !conn.open) {
+          setSendStatus('busy', 'Penerima sedang menyambung...', false);
+        } else if ((iceState === 'failed' || connState === 'failed') && !conn.open) {
+          state.conn = null;
+          setSendStatus('waiting', 'Penerima gagal terhubung. Menunggu percobaan ulang...', false);
+          updateSendButtonState();
+        }
+      }
+    };
+
+    pc.addEventListener('iceconnectionstatechange', handleState);
+    pc.addEventListener('connectionstatechange', handleState);
+    handleState();
   }
 
   /* ========== Mode KIRIM ========== */
@@ -564,6 +651,7 @@
     }
 
     clearTimers();
+    state.reconnectCount = 0;
     if (state.peer) {
       try {
         state.peer.destroy();
@@ -575,16 +663,49 @@
     setSendStatus('waiting', 'Menyiapkan ruang...', false);
 
     const peerId = PEER_PREFIX + state.roomCode.toLowerCase();
-    const peer = new window.Peer(peerId, {
-      debug: 0,
-      config: { iceServers: ICE_SERVERS }
-    });
+    let peer = null;
+    try {
+      peer = new window.Peer(peerId, {
+        debug: 0,
+        config: {
+          iceServers: ICE_SERVERS,
+          iceCandidatePoolSize: 2
+        }
+      });
+    } catch (e) {
+      setSendStatus('error', 'Gagal menyiapkan ruang. Tekan Coba Lagi.', true);
+      return;
+    }
     state.peer = peer;
 
     peer.on('open', () => {
       if (state.peer !== peer) return;
       state.retryAttempts = 0;
-      setSendStatus('waiting', 'Menunggu penerima bergabung...', false);
+      state.reconnectCount = 0;
+      if (state.conn && state.conn.open) {
+        setSendStatus('connected', 'Penerima terhubung', false);
+      } else {
+        setSendStatus('waiting', 'Menunggu penerima bergabung...', false);
+      }
+    });
+
+    peer.on('disconnected', () => {
+      if (state.peer !== peer || peer.destroyed) return;
+      if (state.conn && state.conn.open) return;
+      if (state.reconnectCount < 5) {
+        state.reconnectCount++;
+        setSendStatus('waiting', 'Menyambung ulang ke layanan...', false);
+        if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
+        state.reconnectTimer = setTimeout(() => {
+          if (state.peer === peer && peer.disconnected && !peer.destroyed) {
+            try {
+              peer.reconnect();
+            } catch (e) {}
+          }
+        }, 1500);
+      } else {
+        setSendStatus('error', 'Koneksi terputus dari layanan. Tekan Coba Lagi.', true);
+      }
     });
 
     peer.on('connection', (conn) => {
@@ -596,6 +717,8 @@
       }
       state.conn = conn;
       state.cancelSend = false;
+      setSendStatus('busy', 'Penerima mencoba bergabung...', false);
+      attachIceWatcher(conn, 'sender');
 
       conn.on('open', () => {
         if (state.conn !== conn) return;
@@ -642,7 +765,7 @@
       });
 
       conn.on('error', () => {
-        setSendStatus('error', 'Sambungan bermasalah. Coba sambung ulang.', true);
+        setSendStatus('error', 'Sambungan bermasalah. Tekan Coba Lagi.', true);
       });
     });
 
@@ -737,11 +860,12 @@
 
   async function waitForBufferDrain(conn) {
     const dc = conn && conn.dataChannel;
-    if (!dc) return;
-    while (dc.bufferedAmount > MAX_BUFFER_BYTES) {
+    while (
+      (dc && dc.bufferedAmount > MAX_BUFFER_BYTES) ||
+      (conn && typeof conn.bufferSize === 'number' && conn.bufferSize > MAX_QUEUE_CHUNKS)
+    ) {
       if (state.cancelSend || !conn.open) throw new Error('Pengiriman dibatalkan.');
       await delay(15);
-      if (dc.bufferedAmount <= LOW_BUFFER_BYTES) break;
     }
   }
 
@@ -935,38 +1059,76 @@
 
     destroyPeer();
     state.roomCode = code;
+    state.recvStage = 'server';
     el.recvCodeInput.value = formatRoomCode(code);
     el.btnRecvConnect.disabled = true;
     el.btnRecvConnect.textContent = 'Menghubungkan...';
-    setRecvStatus('waiting', 'Menghubungkan ke ruang ' + formatRoomCode(code) + '...', true);
+    setRecvStatus('waiting', 'Menyiapkan sambungan...', true);
 
-    const peer = new window.Peer({
-      debug: 0,
-      config: { iceServers: ICE_SERVERS }
-    });
+    let peer = null;
+    try {
+      peer = new window.Peer({
+        debug: 0,
+        config: {
+          iceServers: ICE_SERVERS,
+          iceCandidatePoolSize: 2
+        }
+      });
+    } catch (e) {
+      el.btnRecvConnect.disabled = false;
+      el.btnRecvConnect.textContent = 'Hubungkan';
+      setRecvStatus('error', 'Gagal memulai sambungan. Muat ulang halaman lalu coba lagi.', false);
+      return;
+    }
     state.peer = peer;
 
     state.connectTimer = setTimeout(() => {
       if (!state.conn || !state.conn.open) {
+        const stage = state.recvStage;
         destroyPeer();
         el.btnRecvConnect.disabled = false;
         el.btnRecvConnect.textContent = 'Hubungkan';
-        setRecvStatus('error', 'Waktu sambung habis. Pastikan pengirim masih aktif.', false);
+        if (stage === 'server') {
+          setRecvStatus('error', 'Layanan penghubung lambat merespons. Periksa internet Anda.', false);
+        } else if (stage === 'ice') {
+          setRecvStatus(
+            'error',
+            'Jaringan memblokir sambungan langsung. Pastikan kedua perangkat di Wi-Fi yang sama.',
+            false
+          );
+        } else {
+          setRecvStatus(
+            'error',
+            'Pengirim belum merespons. Pastikan layar Kirim File di pengirim tetap terbuka.',
+            false
+          );
+        }
       }
-    }, 18000);
+    }, CONNECT_TIMEOUT_MS);
 
     peer.on('open', () => {
       if (state.peer !== peer) return;
+      state.recvStage = 'signal';
+      setRecvStatus('waiting', 'Menghubungi ruang ' + formatRoomCode(code) + '...', true);
+
       const targetId = PEER_PREFIX + code.toLowerCase();
-      const conn = peer.connect(targetId, {
-        reliable: true,
-        serialization: 'raw'
-      });
+      let conn = null;
+      try {
+        conn = peer.connect(targetId, { reliable: true });
+      } catch (e) {
+        destroyPeer();
+        el.btnRecvConnect.disabled = false;
+        el.btnRecvConnect.textContent = 'Hubungkan';
+        setRecvStatus('error', 'Tidak dapat menghubungi ruang ini. Coba muat ulang halaman.', false);
+        return;
+      }
       state.conn = conn;
+      attachIceWatcher(conn, 'receiver');
 
       conn.on('open', () => {
         if (state.conn !== conn) return;
         clearTimers();
+        state.recvStage = 'open';
         startHeartbeat(conn);
         el.recvConnectCard.hidden = true;
         setRecvStatus('connected', 'Terhubung ke ruang ' + formatRoomCode(code), true);
@@ -984,6 +1146,7 @@
         clearTimers();
         state.conn = null;
         state.isReceiving = false;
+        state.recvStage = 'idle';
         el.recvConnectCard.hidden = false;
         el.btnRecvConnect.disabled = false;
         el.btnRecvConnect.textContent = 'Hubungkan';
@@ -991,10 +1154,19 @@
       });
 
       conn.on('error', () => {
+        clearTimers();
         el.btnRecvConnect.disabled = false;
         el.btnRecvConnect.textContent = 'Hubungkan';
         setRecvStatus('error', 'Sambungan terganggu. Silakan coba lagi.', false);
       });
+    });
+
+    peer.on('disconnected', () => {
+      if (state.peer !== peer || peer.destroyed) return;
+      if (state.conn && state.conn.open) return;
+      try {
+        peer.reconnect();
+      } catch (e) {}
     });
 
     peer.on('error', (err) => {
@@ -1132,7 +1304,7 @@
       return;
     }
 
-    // Potongan data biner file
+    // Potongan data file
     if (!state.incomingFile) return;
     let buffer = null;
     if (raw instanceof ArrayBuffer) {
@@ -1151,7 +1323,10 @@
     if (state.incomingBatch) {
       state.incomingBatch.receivedBytes += buffer.byteLength;
       const now = Date.now();
-      if (now - state.incomingBatch.lastPaint >= 90 || state.incomingBatch.receivedBytes >= state.incomingBatch.totalBytes) {
+      if (
+        now - state.incomingBatch.lastPaint >= 90 ||
+        state.incomingBatch.receivedBytes >= state.incomingBatch.totalBytes
+      ) {
         state.incomingBatch.lastPaint = now;
         const pct =
           state.incomingBatch.totalBytes > 0
@@ -1224,7 +1399,6 @@
       return;
     }
 
-    // Jika alat pembungkus ZIP tersedia, jadikan 1 file .zip instan
     if (typeof window.JSZip !== 'undefined') {
       state.isZipping = true;
       el.btnDownloadAll.disabled = true;
@@ -1259,7 +1433,6 @@
       return;
     }
 
-    // Cadangan jika pembungkus ZIP gagal dimuat
     await downloadSequentialFallback(items);
   }
 
@@ -1568,6 +1741,19 @@
       const cb = state.confirmCallback;
       closeConfirm();
       if (typeof cb === 'function') cb();
+    });
+
+    // Jaga koneksi saat kembali ke layar aplikasi
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      if (state.view === 'send' || state.view === 'receive') {
+        requestWakeLock();
+      }
+      if (state.view === 'send' && state.peer && !state.peer.destroyed && state.peer.disconnected) {
+        try {
+          state.peer.reconnect();
+        } catch (e) {}
+      }
     });
 
     // Install PWA
