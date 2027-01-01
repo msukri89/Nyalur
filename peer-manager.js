@@ -27,7 +27,7 @@ function createPeerManager() {
   // Mode direct P2P saja. STUN hanya membantu menemukan kandidat jaringan;
   // tidak meneruskan file dan tidak menyediakan jalur relay.
   const peerConfig={
-    debug:0,
+    debug:2,
     config:{
       iceServers:[
         {urls:'stun:stun.l.google.com:19302'},
@@ -97,14 +97,33 @@ function createPeerManager() {
         }
       };
       const onClose=()=>fail(new Error('Koneksi ditutup sebelum berhasil terbentuk.'));
-      const timeout=setTimeout(()=>{
-        const iceState=conn.peerConnection&&conn.peerConnection.iceConnectionState
-          ?conn.peerConnection.iceConnectionState:'unknown';
-        if(iceState==='failed'){
-          fail(new Error('Koneksi langsung P2P gagal. TURN sengaja dinonaktifkan; periksa apakah hotspot mengizinkan komunikasi antarperangkat.'));
-        }else{
-          fail(new Error('Koneksi belum terbentuk dalam 30 detik. Pastikan kode room masih aktif dan kedua perangkat tetap online.'));
-        }
+      const timeout=setTimeout(async ()=>{
+        const pc=conn.peerConnection;
+        const iceState=pc&&pc.iceConnectionState?pc.iceConnectionState:'unknown';
+        const gatheringState=pc&&pc.iceGatheringState?pc.iceGatheringState:'unknown';
+        const signalingState=pc&&pc.signalingState?pc.signalingState:'unknown';
+        let candidateInfo='tidak tersedia';
+        try{
+          if(pc&&pc.getStats){
+            const stats=await pc.getStats();
+            const pairs=[];
+            stats.forEach(report=>{
+              if(report.type==='candidate-pair'&&report.state==='succeeded'){
+                const local=stats.get(report.localCandidateId);
+                const remote=stats.get(report.remoteCandidateId);
+                pairs.push((local?.candidateType||'?')+' → '+(remote?.candidateType||'?'));
+              }
+            });
+            candidateInfo=pairs.length?pairs.join(', '):'belum ada pasangan kandidat berhasil';
+          }
+        }catch{}
+        fail(new Error(
+          'Direct P2P gagal setelah 30 detik. ICE: '+iceState+
+          '; gathering: '+gatheringState+
+          '; signaling: '+signalingState+
+          '; kandidat: '+candidateInfo+
+          '. TURN nonaktif. Kirim tangkapan layar pesan ini untuk diagnosis.'
+        ));
       },30000);
       conn.on('open',onOpen);
       conn.on('error',onConnectionError);
