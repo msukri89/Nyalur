@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="id">
+<html lang="id" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <meta name="theme-color" content="#1B1718" />
-    <meta name="description" content="Nyalur — Transfer file P2P langsung antar perangkat, cepat dan privat." />
+    <meta name="theme-color" content="#1B1718" id="meta-theme-color" />
+    <meta name="description" content="Nyalur — Transfer file langsung antar perangkat, cepat, privat, dan tanpa iklan." />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="application-name" content="Nyalur" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -12,17 +12,322 @@
     <meta name="apple-mobile-web-app-title" content="Nyalur" />
     <meta name="format-detection" content="telephone=no" />
     <link rel="manifest" href="./manifest.json" />
-    <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png" />
-    <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
-    <link rel="icon" type="image/png" sizes="512x512" href="./icon-512.png" />
+    <link rel="apple-touch-icon" sizes="192x192" href="./static/icon-192.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="./static/icon-192.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="./static/icon-512.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;900&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     <title>Nyalur — Transfer File P2P</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('nyalur_theme');
+          var theme = saved === 'light' || saved === 'dark' ? saved : 'dark';
+          document.documentElement.setAttribute('data-theme', theme);
+          var meta = document.getElementById('meta-theme-color');
+          if (meta) meta.setAttribute('content', theme === 'light' ? '#F6F7F9' : '#1B1718');
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="nv-bg-nyalur-bg nv-text-nyalur-text nv-font-sans nv-min-h-screen">
-    <div id="app"></div>
-    <noscript>Aktifkan JavaScript di browser agar aplikasi Nyalur dapat berjalan.</noscript>
-    <script type="module" src="./src/main.js"></script>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <button type="button" class="brand" id="btn-brand-home" aria-label="Kembali ke beranda Nyalur">
+          <img src="./static/icon-192.png" alt="Logo Nyalur" class="brand-logo" />
+          <span class="brand-name">Nyalur</span>
+        </button>
+        <div class="topbar-actions">
+          <button type="button" class="btn-chip" id="btn-install" hidden>
+            <svg viewBox="0 0 24 24" class="icon-sm" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v12" />
+              <path d="m7 10 5 5 5-5" />
+              <path d="M5 21h14" />
+            </svg>
+            <span>Pasang</span>
+          </button>
+          <button type="button" class="btn-chip" id="btn-theme-toggle" aria-label="Ganti tema gelap atau terang">
+            <span id="theme-icon-wrap" class="icon-wrap" aria-hidden="true"></span>
+            <span id="theme-label">Terang</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="container">
+        <noscript>
+          <div class="card alert-card">
+            Aktifkan JavaScript di browser agar aplikasi Nyalur dapat berjalan.
+          </div>
+        </noscript>
+
+        <!-- BERANDA -->
+        <section id="view-home" class="view is-active" aria-label="Beranda">
+          <div class="hero">
+            <span class="hero-badge">Langsung Antar Perangkat · Privat &amp; Tanpa Iklan</span>
+            <h1 class="hero-title">Kirim &amp; terima file tanpa ribet.</h1>
+            <p class="hero-subtitle">Pilih file, bagikan kode atau QR, lalu penerima bisa langsung mengunduh semua file sekaligus.</p>
+          </div>
+
+          <div class="action-grid">
+            <button type="button" class="action-card action-primary" id="btn-go-send">
+              <span class="action-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 16V4" />
+                  <path d="m7 9 5-5 5 5" />
+                  <path d="M4 20h16" />
+                </svg>
+              </span>
+              <span class="action-copy">
+                <span class="action-title">Kirim File</span>
+                <span class="action-desc">Buat kode ruang &amp; QR untuk pengirim</span>
+              </span>
+              <svg viewBox="0 0 24 24" class="action-arrow" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m9 18 6-6-6-6" />
+              </svg>
+            </button>
+
+            <button type="button" class="action-card" id="btn-go-receive">
+              <span class="action-icon action-icon-secondary" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 4v12" />
+                  <path d="m7 11 5 5 5-5" />
+                  <path d="M4 20h16" />
+                </svg>
+              </span>
+              <span class="action-copy">
+                <span class="action-title">Terima File</span>
+                <span class="action-desc">Masukkan kode atau pindai QR pengirim</span>
+              </span>
+              <svg viewBox="0 0 24 24" class="action-arrow" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m9 18 6-6-6-6" />
+              </svg>
+            </button>
+          </div>
+
+          <section class="card section-card" aria-label="Riwayat Transfer">
+            <div class="section-head">
+              <h2 class="section-title">Riwayat Lokal</h2>
+              <button type="button" class="btn-link" id="btn-clear-history" hidden>Hapus</button>
+            </div>
+            <div id="history-list" class="history-list"></div>
+          </section>
+
+          <p class="footer-note">File dikirim langsung antar perangkat dan tidak disimpan di server mana pun.</p>
+        </section>
+
+        <!-- KIRIM FILE -->
+        <section id="view-send" class="view" aria-label="Kirim File">
+          <div class="page-head">
+            <button type="button" class="btn-back" id="btn-send-back">
+              <svg viewBox="0 0 24 24" class="icon-sm" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m15 18-6-6 6-6" />
+              </svg>
+              <span>Kembali</span>
+            </button>
+            <h2 class="page-title">Kirim File</h2>
+          </div>
+
+          <!-- Status & Kode Ruang -->
+          <div class="card">
+            <div class="status-row">
+              <div class="status-pill" id="send-status-pill" data-state="waiting">
+                <span class="status-dot"></span>
+                <span id="send-status-text">Menyiapkan ruang...</span>
+              </div>
+              <button type="button" class="btn-link" id="btn-send-retry" hidden>Coba Lagi</button>
+            </div>
+
+            <div class="room-layout">
+              <div class="room-info">
+                <span class="label-sm">Kode Ruang</span>
+                <div class="room-code" id="send-room-code">--- ---</div>
+                <div class="room-buttons">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-code">Salin Kode</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-link">Salin Link</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-new-room">Kode Baru</button>
+                </div>
+              </div>
+              <div class="qr-frame" id="send-qr-box" aria-label="Kode QR ruang"></div>
+            </div>
+          </div>
+
+          <!-- Pilihan File -->
+          <div class="card">
+            <input type="file" id="send-file-input" multiple hidden />
+            <div class="dropzone" id="send-dropzone" role="button" tabindex="0">
+              <div class="dropzone-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <path d="m17 8-5-5-5 5" />
+                  <path d="M12 3v12" />
+                </svg>
+              </div>
+              <p class="dropzone-title">Pilih atau tarik file ke sini</p>
+              <p class="dropzone-sub">Foto, video, PDF, dokumen, arsip, dan lainnya</p>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-pick-files">Pilih File</button>
+            </div>
+
+            <div id="send-file-summary" class="summary-bar" hidden>
+              <div>
+                <strong id="send-file-count">0 file</strong>
+                <span class="muted"> · </span>
+                <span id="send-file-total" class="muted">0 B</span>
+              </div>
+              <button type="button" class="btn-link" id="btn-clear-selected">Kosongkan</button>
+            </div>
+
+            <div id="send-file-list" class="file-list"></div>
+
+            <div class="action-stack">
+              <button type="button" class="btn btn-primary btn-block" id="btn-start-send" disabled>
+                Kirim Sekarang
+              </button>
+              <button type="button" class="btn btn-danger-outline btn-block" id="btn-cancel-send" hidden>
+                Batalkan Pengiriman
+              </button>
+            </div>
+          </div>
+
+          <!-- Progres Kirim -->
+          <div class="card" id="send-progress-card" hidden>
+            <div class="progress-head">
+              <span id="send-progress-label" class="progress-label">Mengirim...</span>
+              <strong id="send-progress-percent" class="progress-percent">0%</strong>
+            </div>
+            <div class="progress-track">
+              <div class="progress-bar" id="send-progress-bar"></div>
+            </div>
+            <p id="send-progress-detail" class="progress-detail"></p>
+          </div>
+        </section>
+
+        <!-- TERIMA FILE -->
+        <section id="view-receive" class="view" aria-label="Terima File">
+          <div class="page-head">
+            <button type="button" class="btn-back" id="btn-recv-back">
+              <svg viewBox="0 0 24 24" class="icon-sm" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m15 18-6-6 6-6" />
+              </svg>
+              <span>Kembali</span>
+            </button>
+            <h2 class="page-title">Terima File</h2>
+          </div>
+
+          <!-- Kartu Koneksi -->
+          <div class="card">
+            <div class="status-row">
+              <div class="status-pill" id="recv-status-pill" data-state="idle">
+                <span class="status-dot"></span>
+                <span id="recv-status-text">Belum terhubung</span>
+              </div>
+              <button type="button" class="btn-link danger-text" id="btn-recv-disconnect" hidden>Putuskan</button>
+            </div>
+
+            <div id="recv-connect-card" class="connect-form">
+              <label for="recv-code-input" class="label-sm">Masukkan Kode Ruang atau Tempel Link</label>
+              <input
+                type="text"
+                id="recv-code-input"
+                class="input-code"
+                placeholder="Contoh: K7P-4M2"
+                autocomplete="off"
+                autocapitalize="characters"
+                spellcheck="false"
+              />
+              <div class="connect-buttons">
+                <button type="button" class="btn btn-primary" id="btn-recv-connect">Hubungkan</button>
+                <button type="button" class="btn btn-secondary" id="btn-open-scanner">
+                  <svg viewBox="0 0 24 24" class="icon-sm" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+                    <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+                    <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+                    <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+                    <rect x="7" y="7" width="10" height="10" rx="1" />
+                  </svg>
+                  <span>Pindai QR</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Progres Terima -->
+          <div class="card" id="recv-progress-card" hidden>
+            <div class="progress-head">
+              <span id="recv-progress-label" class="progress-label">Menerima file...</span>
+              <strong id="recv-progress-percent" class="progress-percent">0%</strong>
+            </div>
+            <div class="progress-track">
+              <div class="progress-bar" id="recv-progress-bar"></div>
+            </div>
+            <p id="recv-progress-detail" class="progress-detail"></p>
+          </div>
+
+          <!-- Tombol Unduh Semua -->
+          <div class="card highlight-card" id="recv-complete-card" hidden>
+            <div class="complete-head">
+              <div>
+                <h3 class="complete-title" id="recv-summary-title">0 file diterima</h3>
+                <p class="complete-meta" id="recv-summary-meta">Siap disimpan ke perangkat Anda</p>
+              </div>
+              <button type="button" class="btn-link" id="btn-clear-received">Bersihkan</button>
+            </div>
+            <button type="button" class="btn btn-primary btn-block btn-lg" id="btn-download-all">
+              Unduh Semua
+            </button>
+            <p class="download-hint">Jika lebih dari 1 file, otomatis dikemas menjadi 1 file arsip (.zip) agar praktis.</p>
+          </div>
+
+          <!-- Daftar File Diterima -->
+          <div id="recv-file-list" class="file-list recv-list"></div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Modal Pindai QR -->
+    <div id="modal-scanner" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="scanner-title">
+      <div class="modal-sheet">
+        <div class="modal-head">
+          <h3 id="scanner-title" class="modal-title">Pindai Kode QR</h3>
+          <button type="button" class="btn-icon" id="btn-close-scanner" aria-label="Tutup pemindai">
+            <svg viewBox="0 0 24 24" class="icon-sm" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 6 6 18" />
+              <path d="m6 6 12 12" />
+            </svg>
+          </button>
+        </div>
+        <div class="scanner-box">
+          <video id="scanner-video" playsinline muted autoplay></video>
+          <div class="scanner-frame" aria-hidden="true"></div>
+          <canvas id="scanner-canvas" hidden></canvas>
+        </div>
+        <p id="scanner-status" class="scanner-status">Arahkan kamera ke kode QR pada layar pengirim.</p>
+        <input type="file" id="scanner-file-input" accept="image/*" hidden />
+        <button type="button" class="btn btn-secondary btn-block" id="btn-scan-image">
+          Pilih Foto QR dari Galeri
+        </button>
+      </div>
+    </div>
+
+    <!-- Modal Konfirmasi -->
+    <div id="modal-confirm" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+      <div class="modal-sheet modal-sm">
+        <h3 id="confirm-title" class="modal-title">Konfirmasi</h3>
+        <p id="confirm-message" class="modal-message"></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" id="btn-confirm-cancel">Batal</button>
+          <button type="button" class="btn btn-danger" id="btn-confirm-ok">Lanjutkan</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast Notifikasi -->
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <script defer src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+    <script defer src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+    <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script defer src="./app.js"></script>
   </body>
 </html>
