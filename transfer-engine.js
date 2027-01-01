@@ -7,13 +7,14 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 export async function getConnectionDiagnostics(conn) {
   const pc = conn && conn.peerConnection;
   if (!pc || typeof pc.getStats !== 'function') {
-    return { route: 'unknown', label: 'Jalur belum terdeteksi', rttMs: null, bitrateMbps: null };
+    return { route: 'unknown', label: 'Jalur belum terdeteksi', localType: null, remoteType: null, rttMs: null, bitrateMbps: null };
   }
 
   try {
     const stats = await pc.getStats();
     let pair = null;
 
+    // Prioritaskan pasangan yang benar-benar dipilih oleh transport.
     stats.forEach(report => {
       if (report.type === 'transport' && report.selectedCandidatePairId) {
         pair = stats.get(report.selectedCandidatePairId) || pair;
@@ -21,29 +22,41 @@ export async function getConnectionDiagnostics(conn) {
     });
 
     if (!pair) {
+      const candidatePairs = [];
       stats.forEach(report => {
-        if (
-          report.type === 'candidate-pair' &&
-          report.state === 'succeeded' &&
-          (report.nominated || !pair)
-        ) {
-          pair = report;
+        if (report.type === 'candidate-pair' && report.state === 'succeeded') {
+          candidatePairs.push(report);
         }
       });
+      pair = candidatePairs.find(item => item.selected === true)
+        || candidatePairs.find(item => item.nominated === true)
+        || candidatePairs[0]
+        || null;
     }
 
     if (!pair) {
-      return { route: 'unknown', label: 'Jalur belum terdeteksi', rttMs: null, bitrateMbps: null };
+      return { route: 'unknown', label: 'Jalur belum terdeteksi', localType: null, remoteType: null, rttMs: null, bitrateMbps: null };
     }
 
     const local = stats.get(pair.localCandidateId);
     const remote = stats.get(pair.remoteCandidateId);
-    const relay = (local && local.candidateType === 'relay') ||
-      (remote && remote.candidateType === 'relay');
+    const localType = local && local.candidateType ? local.candidateType : 'unknown';
+    const remoteType = remote && remote.candidateType ? remote.candidateType : 'unknown';
+    const relay = localType === 'relay' || remoteType === 'relay';
+
+    let label = 'Langsung P2P';
+    if (relay) {
+      const sides = [];
+      if (localType === 'relay') sides.push('perangkat ini');
+      if (remoteType === 'relay') sides.push('perangkat lawan');
+      label = 'Relay terdeteksi dari ' + sides.join(' dan ');
+    }
 
     return {
       route: relay ? 'relay' : 'direct',
-      label: relay ? 'Relay TURN (melewati server)' : 'Langsung P2P',
+      label,
+      localType,
+      remoteType,
       rttMs: Number.isFinite(pair.currentRoundTripTime)
         ? Math.round(pair.currentRoundTripTime * 1000)
         : null,
@@ -52,10 +65,9 @@ export async function getConnectionDiagnostics(conn) {
         : null
     };
   } catch {
-    return { route: 'unknown', label: 'Jalur belum terdeteksi', rttMs: null, bitrateMbps: null };
+    return { route: 'unknown', label: 'Jalur belum terdeteksi', localType: null, remoteType: null, rttMs: null, bitrateMbps: null };
   }
 }
-
 export function requestNotificationPermission() {
   if (typeof Notification === 'undefined') return Promise.resolve('denied');
   if (Notification.permission === 'granted' || Notification.permission === 'denied') {
