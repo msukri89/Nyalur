@@ -24,22 +24,18 @@ function createPeerManager() {
   }
   function setDeviceName(name) { const trimmed=(name||'').trim().substring(0,20); if(trimmed){localStorage.setItem('nyalur-device-name',trimmed); update({deviceName:trimmed});} }
   function generateRoomCode(){let code=''; for(let i=0;i<4;i++) code+=CODE_CHARS.charAt(Math.floor(Math.random()*CODE_CHARS.length)); return code;}
-  // STUN untuk koneksi langsung; TURN Metered menjadi jalur cadangan
-  // ketika jaringan seluler/Wi-Fi tidak mengizinkan koneksi WebRTC langsung.
+  // Mode direct P2P saja. STUN hanya membantu menemukan kandidat jaringan;
+  // tidak meneruskan file dan tidak menyediakan jalur relay.
   const peerConfig={
     debug:0,
     config:{
       iceServers:[
         {urls:'stun:stun.l.google.com:19302'},
         {urls:'stun:stun1.l.google.com:19302'},
-        {urls:'stun:stun2.l.google.com:19302'},
-        {urls:'stun:stun.relay.metered.ca:80'},
-        {urls:'turn:global.relay.metered.ca:80',username:'e328324004ff62bbc486a691',credential:'KUvthMhuW9QlQDdl'},
-        {urls:'turn:global.relay.metered.ca:80?transport=tcp',username:'e328324004ff62bbc486a691',credential:'KUvthMhuW9QlQDdl'},
-        {urls:'turn:global.relay.metered.ca:443',username:'e328324004ff62bbc486a691',credential:'KUvthMhuW9QlQDdl'},
-        {urls:'turns:global.relay.metered.ca:443?transport=tcp',username:'e328324004ff62bbc486a691',credential:'KUvthMhuW9QlQDdl'}
+        {urls:'stun:stun2.l.google.com:19302'}
       ],
-      iceCandidatePoolSize:2
+      iceCandidatePoolSize:2,
+      iceTransportPolicy:'all'
     }
   };
 
@@ -105,7 +101,7 @@ function createPeerManager() {
         const iceState=conn.peerConnection&&conn.peerConnection.iceConnectionState
           ?conn.peerConnection.iceConnectionState:'unknown';
         if(iceState==='failed'){
-          fail(new Error('Perangkat ditemukan, tetapi jalur jaringan gagal. Jaringan ini mungkin memerlukan koneksi relay TURN.'));
+          fail(new Error('Koneksi langsung P2P gagal. TURN sengaja dinonaktifkan; periksa apakah hotspot mengizinkan komunikasi antarperangkat.'));
         }else{
           fail(new Error('Koneksi belum terbentuk dalam 30 detik. Pastikan kode room masih aktif dan kedua perangkat tetap online.'));
         }
