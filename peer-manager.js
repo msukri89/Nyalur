@@ -197,24 +197,35 @@ function createPeerManager() {
             const localTypes=[];
             const remoteTypes=[];
             const pairStates=[];
+            let selectedPairId=null;
             stats.forEach(report=>{
               if(report.type==='local-candidate'){
-                localTypes.push(report.candidateType||'unknown');
+                localTypes.push((report.candidateType||'unknown')+'/'+(report.protocol||'?'));
               }else if(report.type==='remote-candidate'){
-                remoteTypes.push(report.candidateType||'unknown');
-              }else if(report.type==='candidate-pair'){
+                remoteTypes.push((report.candidateType||'unknown')+'/'+(report.protocol||'?'));
+              }else if(report.type==='transport'&&report.selectedCandidatePairId){
+                selectedPairId=report.selectedCandidatePairId;
+              }
+            });
+            stats.forEach(report=>{
+              if(report.type==='candidate-pair'){
                 const local=stats.get(report.localCandidateId);
                 const remote=stats.get(report.remoteCandidateId);
+                const selected=report.id===selectedPairId||report.selected===true;
                 pairStates.push(
-                  (report.state||'unknown')+
+                  (selected?'SELECTED ':'')+(report.state||'unknown')+
                   (report.nominated?' nominated':'')+
-                  ': '+(local?.candidateType||'?')+' → '+(remote?.candidateType||'?')
+                  ': '+(local?.candidateType||'?')+'/'+(local?.protocol||'?')+
+                  ' → '+(remote?.candidateType||'?')+'/'+(remote?.protocol||'?')+
+                  (local?.address?' ['+local.address+']':'')+
+                  (remote?.address?' → ['+remote.address+']':'')
                 );
               }
             });
             candidateInfo='lokal ['+(localTypes.join(', ')||'0')+
               ']; remote ['+(remoteTypes.join(', ')||'0')+
-              ']; pasangan ['+(pairStates.join('; ')||'0')+']';
+              ']; pasangan ['+(pairStates.join('; ')||'0')+
+              ']; selectedPairId '+(selectedPairId||'none');
           }
         }catch(error){
           candidateInfo='gagal membaca statistik ICE: '+(error?.message||'unknown');
@@ -224,7 +235,10 @@ function createPeerManager() {
           '; gathering: '+gatheringState+
           '; signaling: '+signalingState+
           '; kandidat: '+candidateInfo+
-          '. signaling kirim kandidat '+(state.signalDiagnostics?.outCandidate??'?')+'; terima kandidat '+(state.signalDiagnostics?.inCandidate??'?')+'; terima answer '+(state.signalDiagnostics?.inAnswer??'?')+'; ICE diterima '+(state.iceApplyDiagnostics?.received??'?')+', diterapkan '+(state.iceApplyDiagnostics?.applied??'?')+', gagal '+(state.iceApplyDiagnostics?.failed??'?')+', antre '+(state.iceApplyDiagnostics?.queued??'?')+', remote SDP '+(state.iceApplyDiagnostics?.remoteDescription?'siap':'belum')+'; ICE diterima '+(state.iceApplyDiagnostics?.received??'?')+', diterapkan '+(state.iceApplyDiagnostics?.applied??'?')+', gagal '+(state.iceApplyDiagnostics?.failed??'?')+', tipe kandidat '+JSON.stringify(state.iceApplyDiagnostics?.candidateTypes??{})+', remote SDP '+(state.iceApplyDiagnostics?.remoteDescription?'siap':'belum')+', error '+(state.iceApplyDiagnostics?.lastError??'-')+', ICE candidate error '+(state.iceApplyDiagnostics?.iceErrors??0)+' '+(state.iceApplyDiagnostics?.lastIceError??'-')+'. TURN nonaktif. Kirim tangkapan layar pesan ini untuk diagnosis.'
+          '. signaling kirim kandidat '+(state.signalDiagnostics?.outCandidate??'?')+
+          '; terima kandidat '+(state.signalDiagnostics?.inCandidate??'?')+
+          '; terima answer '+(state.signalDiagnostics?.inAnswer??'?')+
+          '. TURN nonaktif. Kirim tangkapan layar pesan ini untuk diagnosis.'
         ));
       },30000);
       conn.on('open',onOpen);
