@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nyalur-vanilla-v17';
+const CACHE_NAME = 'nyalur-ice-test-v18';
 const ASSETS = [
   './',
   './index.html',
