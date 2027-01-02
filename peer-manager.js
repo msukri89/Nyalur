@@ -97,12 +97,26 @@ function createPeerManager() {
           try{
             const stats=await pc.getStats();
             let local=0,remote=0;
+            const pairs=[];
+            let selectedPairId=null;
             stats.forEach(report=>{
               if(report.type==='local-candidate')local++;
               if(report.type==='remote-candidate')remote++;
+              if(report.type==='transport'&&report.selectedCandidatePairId)selectedPairId=report.selectedCandidatePairId;
+            });
+            stats.forEach(report=>{
+              if(report.type==='candidate-pair'){
+                const lc=stats.get(report.localCandidateId);
+                const rc=stats.get(report.remoteCandidateId);
+                pairs.push((report.id===selectedPairId?'SELECTED ':'')+(report.state||'?')+
+                  (report.nominated?' nominated':'')+': '+(lc?.candidateType||'?')+'/'+(lc?.protocol||'?')+
+                  ' → '+(rc?.candidateType||'?')+'/'+(rc?.protocol||'?'));
+              }
             });
             diagnostic.localCandidates=Math.max(diagnostic.localCandidates,local);
             diagnostic.remoteCandidates=remote;
+            diagnostic.pairs=pairs.join('; ')||'0';
+            diagnostic.selectedPair=selectedPairId||'none';
             diagnostic.phase='statistik penerima setelah 12 detik';
             refresh();
           }catch(error){
