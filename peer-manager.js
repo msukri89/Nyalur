@@ -268,7 +268,7 @@ function createPeerManager() {
           '; gathering: '+gatheringState+
           '; signaling: '+signalingState+
           '; kandidat: '+candidateInfo+
-          '. signaling kirim kandidat '+(state.signalDiagnostics?.outCandidate??'?')+'; terima kandidat '+(state.signalDiagnostics?.inCandidate??'?')+'; terima answer '+(state.signalDiagnostics?.inAnswer??'?')+'. TURN nonaktif. Kirim tangkapan layar pesan ini untuk diagnosis.'
+          '. signaling kirim kandidat '+(state.signalDiagnostics?.outCandidate??'?')+'; terima kandidat '+(state.signalDiagnostics?.inCandidate??'?')+'; terima answer '+(state.signalDiagnostics?.inAnswer??'?')+'; ICE diterima '+(state.iceApplyDiagnostics?.received??'?')+', diterapkan '+(state.iceApplyDiagnostics?.applied??'?')+', gagal '+(state.iceApplyDiagnostics?.failed??'?')+', antre '+(state.iceApplyDiagnostics?.queued??'?')+', remote SDP '+(state.iceApplyDiagnostics?.remoteDescription?'siap':'belum')+'. TURN nonaktif. Kirim tangkapan layar pesan ini untuk diagnosis.'
         ));
       },30000);
       conn.on('open',onOpen);
