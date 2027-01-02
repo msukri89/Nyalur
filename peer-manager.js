@@ -110,7 +110,10 @@ function createPeerManager() {
                 const rc=stats.get(report.remoteCandidateId);
                 pairs.push((report.id===selectedPairId?'SELECTED ':'')+(report.state||'?')+
                   (report.nominated?' nominated':'')+': '+(lc?.candidateType||'?')+'/'+(lc?.protocol||'?')+
-                  ' → '+(rc?.candidateType||'?')+'/'+(rc?.protocol||'?'));
+                  ' → '+(rc?.candidateType||'?')+'/'+(rc?.protocol||'?')+
+                  ' req '+(report.requestsSent??'?')+'/resp '+(report.responsesReceived??'?')+
+                  '/bytes '+(report.bytesSent??0)+'/'+(report.bytesReceived??0)+
+                  (report.currentRoundTripTime?' rtt '+Math.round(report.currentRoundTripTime*1000)+'ms':''));
               }
             });
             diagnostic.localCandidates=Math.max(diagnostic.localCandidates,local);
@@ -231,6 +234,10 @@ function createPeerManager() {
                   (report.nominated?' nominated':'')+
                   ': '+(local?.candidateType||'?')+'/'+(local?.protocol||'?')+
                   ' → '+(remote?.candidateType||'?')+'/'+(remote?.protocol||'?')+
+                  ' req '+(report.requestsSent??'?')+
+                  '/resp '+(report.responsesReceived??'?')+
+                  '/bytes '+(report.bytesSent??0)+'/'+(report.bytesReceived??0)+
+                  (report.currentRoundTripTime?' rtt '+Math.round(report.currentRoundTripTime*1000)+'ms':'')+
                   (local?.address?' ['+local.address+']':'')+
                   (remote?.address?' → ['+remote.address+']':'')
                 );
