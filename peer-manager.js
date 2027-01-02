@@ -44,27 +44,40 @@ function createPeerManager() {
     if(!pc||pc.__nyalurIceGuard)return;
     pc.__nyalurIceGuard=true;
     const pending=[];
+    const iceApply={received:0,queued:0,applied:0,failed:0,lastError:'-'};
+    const publishIceApply=()=>update({iceApplyDiagnostics:{...iceApply,remoteDescription:!!pc.remoteDescription}});
     const originalAdd=pc.addIceCandidate.bind(pc);
     const originalSetRemote=pc.setRemoteDescription.bind(pc);
+    const applyCandidate=async candidate=>{
+      try{
+        await originalAdd(candidate);
+        iceApply.applied++;
+      }catch(error){
+        iceApply.failed++;
+        iceApply.lastError=error?.message||String(error);
+        console.error('[Nyalur] Gagal menerapkan kandidat ICE:',error);
+        try{conn.emit('error',error);}catch{}
+      }
+      publishIceApply();
+    };
     pc.addIceCandidate=function(candidate){
+      iceApply.received++;
       if(!pc.remoteDescription){
         pending.push(candidate);
+        iceApply.queued++;
+        publishIceApply();
         return Promise.resolve();
       }
-      return originalAdd(candidate);
+      publishIceApply();
+      return applyCandidate(candidate);
     };
     pc.setRemoteDescription=async function(description){
       const result=await originalSetRemote(description);
-      while(pending.length){
-        const candidate=pending.shift();
-        try{await originalAdd(candidate);}
-        catch(error){
-          console.error('[Nyalur] Gagal menerapkan kandidat ICE tertunda:',error);
-          try{conn.emit('error',error);}catch{}
-        }
-      }
+      while(pending.length) await applyCandidate(pending.shift());
+      publishIceApply();
       return result;
     };
+    publishIceApply();
   }
 
   function installSignalDiagnostics(peer,role){
