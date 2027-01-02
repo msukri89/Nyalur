@@ -116,12 +116,18 @@ function createPeerManager() {
       constructor(...args){
         super(...args);
         const pc=this;
-        const d={received:0,applied:0,failed:0,lastError:'-',remoteDescription:false,ice:'new',gathering:'new',signaling:'stable'};
+        const d={received:0,applied:0,failed:0,lastError:'-',remoteDescription:false,ice:'new',gathering:'new',signaling:'stable',candidateTypes:{host:0,srflx:0,relay:0,other:0},iceErrors:0,lastIceError:'-'};
         const publish=()=>update({iceApplyDiagnostics:{...d}});
         const originalAdd=pc.addIceCandidate.bind(pc);
         const originalSet=pc.setRemoteDescription.bind(pc);
         pc.addIceCandidate=async function(candidate){
-          d.received++;d.remoteDescription=!!pc.remoteDescription;publish();
+          d.received++;
+          const candidateText=candidate?.candidate||'';
+          const typeMatch=candidateText.match(/ typ ([a-z]+)/i);
+          const candidateType=(typeMatch?.[1]||'other').toLowerCase();
+          if(Object.prototype.hasOwnProperty.call(d.candidateTypes,candidateType))d.candidateTypes[candidateType]++;
+          else d.candidateTypes.other++;
+          d.remoteDescription=!!pc.remoteDescription;publish();
           try{const result=await originalAdd(candidate);d.applied++;publish();return result;}
           catch(error){d.failed++;d.lastError=error?.message||String(error);publish();throw error;}
         };
@@ -131,6 +137,7 @@ function createPeerManager() {
         pc.addEventListener('iceconnectionstatechange',()=>{d.ice=pc.iceConnectionState;publish();});
         pc.addEventListener('icegatheringstatechange',()=>{d.gathering=pc.iceGatheringState;publish();});
         pc.addEventListener('signalingstatechange',()=>{d.signaling=pc.signalingState;publish();});
+        pc.addEventListener('icecandidateerror',event=>{d.iceErrors++;d.lastIceError='code '+(event.errorCode||'?')+' '+(event.errorText||'')+' url '+(event.url||'');publish();});
         publish();
       }
     }
@@ -297,7 +304,7 @@ function createPeerManager() {
           '; gathering: '+gatheringState+
           '; signaling: '+signalingState+
           '; kandidat: '+candidateInfo+
-          '. signaling kirim kandidat '+(state.signalDiagnostics?.outCandidate??'?')+'; terima kandidat '+(state.signalDiagnostics?.inCandidate??'?')+'; terima answer '+(state.signalDiagnostics?.inAnswer??'?')+'; ICE diterima '+(state.iceApplyDiagnostics?.received??'?')+', diterapkan '+(state.iceApplyDiagnostics?.applied??'?')+', gagal '+(state.iceApplyDiagnostics?.failed??'?')+', antre '+(state.iceApplyDiagnostics?.queued??'?')+', remote SDP '+(state.iceApplyDiagnostics?.remoteDescription?'siap':'belum')+'; ICE diterima '+(state.iceApplyDiagnostics?.received??'?')+', diterapkan '+(state.iceApplyDiagnostics?.applied??'?')+', gagal '+(state.iceApplyDiagnostics?.failed??'?')+', remote SDP '+(state.iceApplyDiagnostics?.remoteDescription?'siap':'belum')+', error '+(state.iceApplyDiagnostics?.lastError??'-')+'. TURN nonaktif. Kirim tangkapan layar pesan ini untuk diagnosis.'
+          '. signaling kirim kandidat '+(state.signalDiagnostics?.outCandidate??'?')+'; terima kandidat '+(state.signalDiagnostics?.inCandidate??'?')+'; terima answer '+(state.signalDiagnostics?.inAnswer??'?')+'; ICE diterima '+(state.iceApplyDiagnostics?.received??'?')+', diterapkan '+(state.iceApplyDiagnostics?.applied??'?')+', gagal '+(state.iceApplyDiagnostics?.failed??'?')+', antre '+(state.iceApplyDiagnostics?.queued??'?')+', remote SDP '+(state.iceApplyDiagnostics?.remoteDescription?'siap':'belum')+'; ICE diterima '+(state.iceApplyDiagnostics?.received??'?')+', diterapkan '+(state.iceApplyDiagnostics?.applied??'?')+', gagal '+(state.iceApplyDiagnostics?.failed??'?')+', tipe kandidat '+JSON.stringify(state.iceApplyDiagnostics?.candidateTypes??{})+', remote SDP '+(state.iceApplyDiagnostics?.remoteDescription?'siap':'belum')+', error '+(state.iceApplyDiagnostics?.lastError??'-')+', ICE candidate error '+(state.iceApplyDiagnostics?.iceErrors??0)+' '+(state.iceApplyDiagnostics?.lastIceError??'-')+'. TURN nonaktif. Kirim tangkapan layar pesan ini untuk diagnosis.'
         ));
       },30000);
       conn.on('open',onOpen);
