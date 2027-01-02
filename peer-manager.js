@@ -37,6 +37,36 @@ function createPeerManager() {
     }
   };
 
+  // Some browsers can deliver ICE candidates before remoteDescription is ready.
+  // Queue those candidates and apply them after setRemoteDescription completes.
+  function protectEarlyIceCandidates(conn){
+    const pc=conn&&conn.peerConnection;
+    if(!pc||pc.__nyalurIceGuard)return;
+    pc.__nyalurIceGuard=true;
+    const pending=[];
+    const originalAdd=pc.addIceCandidate.bind(pc);
+    const originalSetRemote=pc.setRemoteDescription.bind(pc);
+    pc.addIceCandidate=function(candidate){
+      if(!pc.remoteDescription){
+        pending.push(candidate);
+        return Promise.resolve();
+      }
+      return originalAdd(candidate);
+    };
+    pc.setRemoteDescription=async function(description){
+      const result=await originalSetRemote(description);
+      while(pending.length){
+        const candidate=pending.shift();
+        try{await originalAdd(candidate);}
+        catch(error){
+          console.error('[Nyalur] Gagal menerapkan kandidat ICE tertunda:',error);
+          try{conn.emit('error',error);}catch{}
+        }
+      }
+      return result;
+    };
+  }
+
   function cleanup(){if(peerInstance){try{peerInstance.destroy();}catch{} peerInstance=null;}}
   function init(){return new Promise((resolve,reject)=>{cleanup(); const deviceName=getDeviceName(); update({status:'connecting',error:null,deviceName,roomCode:null}); peerInstance=new Peer(peerConfig); bindEvents(peerInstance,resolve,reject);});}
   function initAsReceiver(retries=3){return new Promise((resolve,reject)=>{cleanup(); const deviceName=getDeviceName(); const roomCode=generateRoomCode(); const peerId=ROOM_PREFIX+roomCode; update({status:'connecting',error:null,deviceName,roomCode}); peerInstance=new Peer(peerId,peerConfig);
@@ -44,6 +74,7 @@ function createPeerManager() {
     peerInstance.on('error',err=>{if(err.type==='unavailable-id'&&retries>0){cleanup();initAsReceiver(retries-1).then(resolve).catch(reject);return;} update({status:'error',error:err.message||String(err)});reject(err);});
     peerInstance.on('disconnected',()=>{update({status:'disconnected'});if(peerInstance&&!peerInstance.destroyed)setTimeout(()=>{try{peerInstance.reconnect();}catch{}},3000);});
     peerInstance.on('connection',conn=>{
+      protectEarlyIceCandidates(conn);
       const pc=conn.peerConnection;
       const diagnostic={phase:'permintaan masuk diterima',ice:'menunggu',gathering:'menunggu',signaling:'menunggu',localCandidates:0,remoteCandidates:0};
       const publish=()=>update({incomingDiagnostics:{...diagnostic}});
@@ -117,6 +148,7 @@ function createPeerManager() {
   function connectTo(remotePeerId){
     if(!peerInstance)throw new Error('Peer belum diinisialisasi');
     const conn=peerInstance.connect(remotePeerId,{reliable:true,serialization:'binary'});
+    protectEarlyIceCandidates(conn);
     return new Promise((resolve,reject)=>{
       let settled=false;
       const detach=()=>{
