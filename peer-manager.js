@@ -4,7 +4,7 @@ const ROOM_PREFIX = 'nyalur-direct-v1-';
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 function createPeerManager() {
-  let state = { peer:null, peerId:null, roomCode:null, status:'disconnected', connections:[], error:null, deviceName:'' };
+  let state = { peer:null, peerId:null, roomCode:null, status:'disconnected', connections:[], incomingDiagnostics:null, error:null, deviceName:'' };
   const listeners = new Set();
   let peerInstance = null;
   let incomingCallback = null;
@@ -43,7 +43,62 @@ function createPeerManager() {
     peerInstance.on('open',id=>{update({peer:peerInstance,peerId:id,roomCode,status:'connected'});resolve({peerId:id,roomCode});});
     peerInstance.on('error',err=>{if(err.type==='unavailable-id'&&retries>0){cleanup();initAsReceiver(retries-1).then(resolve).catch(reject);return;} update({status:'error',error:err.message||String(err)});reject(err);});
     peerInstance.on('disconnected',()=>{update({status:'disconnected'});if(peerInstance&&!peerInstance.destroyed)setTimeout(()=>{try{peerInstance.reconnect();}catch{}},3000);});
-    peerInstance.on('connection',conn=>{conn.on('open',()=>{update({connections:[...state.connections,conn]});if(incomingCallback)incomingCallback(conn);});});
+    peerInstance.on('connection',conn=>{
+      const pc=conn.peerConnection;
+      const diagnostic={phase:'permintaan masuk diterima',ice:'menunggu',gathering:'menunggu',signaling:'menunggu',localCandidates:0,remoteCandidates:0};
+      const publish=()=>update({incomingDiagnostics:{...diagnostic}});
+      publish();
+      if(pc){
+        const refresh=()=>{
+          diagnostic.ice=pc.iceConnectionState||'unknown';
+          diagnostic.gathering=pc.iceGatheringState||'unknown';
+          diagnostic.signaling=pc.signalingState||'unknown';
+          publish();
+        };
+        pc.addEventListener('iceconnectionstatechange',refresh);
+        pc.addEventListener('icegatheringstatechange',refresh);
+        pc.addEventListener('signalingstatechange',refresh);
+        pc.addEventListener('icecandidate',event=>{
+          if(event.candidate)diagnostic.localCandidates++;
+          publish();
+        });
+        refresh();
+        setTimeout(async ()=>{
+          try{
+            const stats=await pc.getStats();
+            let local=0,remote=0;
+            stats.forEach(report=>{
+              if(report.type==='local-candidate')local++;
+              if(report.type==='remote-candidate')remote++;
+            });
+            diagnostic.localCandidates=Math.max(diagnostic.localCandidates,local);
+            diagnostic.remoteCandidates=remote;
+            diagnostic.phase='statistik penerima setelah 12 detik';
+            refresh();
+          }catch(error){
+            diagnostic.phase='gagal membaca statistik: '+(error?.message||'unknown');
+            publish();
+          }
+        },12000);
+      }else{
+        diagnostic.phase='permintaan masuk, peerConnection belum tersedia';
+        publish();
+      }
+      conn.on('open',()=>{
+        diagnostic.phase='data channel terbuka';
+        publish();
+        update({connections:[...state.connections,conn]});
+        if(incomingCallback)incomingCallback(conn);
+      });
+      conn.on('error',err=>{
+        diagnostic.phase='error: '+(err?.type||err?.message||'unknown');
+        publish();
+      });
+      conn.on('close',()=>{
+        diagnostic.phase='koneksi ditutup';
+        publish();
+      });
+    });
     setTimeout(()=>{if(state.status==='connecting'){const e=new Error('Timeout: tidak bisa terhubung ke server');update({status:'error',error:'Timeout koneksi'});reject(e);}},20000);
   });}
   function bindEvents(peer,resolve,reject){
