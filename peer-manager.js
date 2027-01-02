@@ -109,9 +109,38 @@ function createPeerManager() {
     publish();
   }
 
+  function installWebRtcDiagnostics(){
+    const NativePC=globalThis.RTCPeerConnection;
+    if(!NativePC||NativePC.__nyalurInstrumented)return;
+    class NyalurRTCPeerConnection extends NativePC{
+      constructor(...args){
+        super(...args);
+        const pc=this;
+        const d={received:0,applied:0,failed:0,lastError:'-',remoteDescription:false,ice:'new',gathering:'new',signaling:'stable'};
+        const publish=()=>update({iceApplyDiagnostics:{...d}});
+        const originalAdd=pc.addIceCandidate.bind(pc);
+        const originalSet=pc.setRemoteDescription.bind(pc);
+        pc.addIceCandidate=async function(candidate){
+          d.received++;d.remoteDescription=!!pc.remoteDescription;publish();
+          try{const result=await originalAdd(candidate);d.applied++;publish();return result;}
+          catch(error){d.failed++;d.lastError=error?.message||String(error);publish();throw error;}
+        };
+        pc.setRemoteDescription=async function(description){
+          const result=await originalSet(description);d.remoteDescription=!!pc.remoteDescription;publish();return result;
+        };
+        pc.addEventListener('iceconnectionstatechange',()=>{d.ice=pc.iceConnectionState;publish();});
+        pc.addEventListener('icegatheringstatechange',()=>{d.gathering=pc.iceGatheringState;publish();});
+        pc.addEventListener('signalingstatechange',()=>{d.signaling=pc.signalingState;publish();});
+        publish();
+      }
+    }
+    Object.defineProperty(NyalurRTCPeerConnection,'__nyalurInstrumented',{value:true});
+    globalThis.RTCPeerConnection=NyalurRTCPeerConnection;
+  }
+
   function cleanup(){if(peerInstance){try{peerInstance.destroy();}catch{} peerInstance=null;}}
-  function init(){return new Promise((resolve,reject)=>{cleanup(); const deviceName=getDeviceName(); update({status:'connecting',error:null,deviceName,roomCode:null}); peerInstance=new Peer(peerConfig); bindEvents(peerInstance,resolve,reject);});}
-  function initAsReceiver(retries=3){return new Promise((resolve,reject)=>{cleanup(); const deviceName=getDeviceName(); const roomCode=generateRoomCode(); const peerId=ROOM_PREFIX+roomCode; update({status:'connecting',error:null,deviceName,roomCode}); peerInstance=new Peer(peerId,peerConfig);
+  function init(){return new Promise((resolve,reject)=>{cleanup(); installWebRtcDiagnostics(); const deviceName=getDeviceName(); update({status:'connecting',error:null,deviceName,roomCode:null}); peerInstance=new Peer(peerConfig); bindEvents(peerInstance,resolve,reject);});}
+  function initAsReceiver(retries=3){return new Promise((resolve,reject)=>{cleanup(); installWebRtcDiagnostics(); const deviceName=getDeviceName(); const roomCode=generateRoomCode(); const peerId=ROOM_PREFIX+roomCode; update({status:'connecting',error:null,deviceName,roomCode}); peerInstance=new Peer(peerId,peerConfig);
     peerInstance.on('open',id=>{installSignalDiagnostics(peerInstance,'receiver');update({peer:peerInstance,peerId:id,roomCode,status:'connected'});resolve({peerId:id,roomCode});});
     peerInstance.on('error',err=>{if(err.type==='unavailable-id'&&retries>0){cleanup();initAsReceiver(retries-1).then(resolve).catch(reject);return;} update({status:'error',error:err.message||String(err)});reject(err);});
     peerInstance.on('disconnected',()=>{update({status:'disconnected'});if(peerInstance&&!peerInstance.destroyed)setTimeout(()=>{try{peerInstance.reconnect();}catch{}},3000);});
@@ -268,7 +297,7 @@ function createPeerManager() {
           '; gathering: '+gatheringState+
           '; signaling: '+signalingState+
           '; kandidat: '+candidateInfo+
-          '. signaling kirim kandidat '+(state.signalDiagnostics?.outCandidate??'?')+'; terima kandidat '+(state.signalDiagnostics?.inCandidate??'?')+'; terima answer '+(state.signalDiagnostics?.inAnswer??'?')+'; ICE diterima '+(state.iceApplyDiagnostics?.received??'?')+', diterapkan '+(state.iceApplyDiagnostics?.applied??'?')+', gagal '+(state.iceApplyDiagnostics?.failed??'?')+', antre '+(state.iceApplyDiagnostics?.queued??'?')+', remote SDP '+(state.iceApplyDiagnostics?.remoteDescription?'siap':'belum')+'. TURN nonaktif. Kirim tangkapan layar pesan ini untuk diagnosis.'
+          '. signaling kirim kandidat '+(state.signalDiagnostics?.outCandidate??'?')+'; terima kandidat '+(state.signalDiagnostics?.inCandidate??'?')+'; terima answer '+(state.signalDiagnostics?.inAnswer??'?')+'; ICE diterima '+(state.iceApplyDiagnostics?.received??'?')+', diterapkan '+(state.iceApplyDiagnostics?.applied??'?')+', gagal '+(state.iceApplyDiagnostics?.failed??'?')+', antre '+(state.iceApplyDiagnostics?.queued??'?')+', remote SDP '+(state.iceApplyDiagnostics?.remoteDescription?'siap':'belum')+'; ICE diterima '+(state.iceApplyDiagnostics?.received??'?')+', diterapkan '+(state.iceApplyDiagnostics?.applied??'?')+', gagal '+(state.iceApplyDiagnostics?.failed??'?')+', remote SDP '+(state.iceApplyDiagnostics?.remoteDescription?'siap':'belum')+', error '+(state.iceApplyDiagnostics?.lastError??'-')+'. TURN nonaktif. Kirim tangkapan layar pesan ini untuk diagnosis.'
         ));
       },30000);
       conn.on('open',onOpen);
