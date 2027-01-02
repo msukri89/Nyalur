@@ -1,8 +1,8 @@
-name: Deploy to GitHub Pages
+name: Deploy Nyalur with ICE test preview
 
 on:
   push:
-    branches: ['main','vanilla-migration-v1']
+    branches: ['ice-native-ab-test']
   workflow_dispatch:
 
 permissions:
@@ -18,8 +18,20 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout stable site
         uses: actions/checkout@v4
+        with:
+          ref: vanilla-migration-v1
+      - name: Checkout ICE test branch
+        uses: actions/checkout@v4
+        with:
+          ref: ice-native-ab-test
+          path: preview-src
+      - name: Assemble preview
+        run: |
+          mkdir -p preview
+          rsync -a --exclude='.git' --exclude='.github' preview-src/ preview/
+          rm -rf preview-src
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload artifact
