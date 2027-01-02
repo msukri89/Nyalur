@@ -38,49 +38,6 @@ function createPeerManager() {
     }
   };
 
-  // Some browsers can deliver ICE candidates before remoteDescription is ready.
-  // Queue those candidates and apply them after setRemoteDescription completes.
-  function protectEarlyIceCandidates(conn){
-    const pc=conn&&conn.peerConnection;
-    if(!pc||pc.__nyalurIceGuard)return;
-    pc.__nyalurIceGuard=true;
-    const pending=[];
-    const iceApply={received:0,queued:0,applied:0,failed:0,lastError:'-'};
-    const publishIceApply=()=>update({iceApplyDiagnostics:{...iceApply,remoteDescription:!!pc.remoteDescription}});
-    const originalAdd=pc.addIceCandidate.bind(pc);
-    const originalSetRemote=pc.setRemoteDescription.bind(pc);
-    const applyCandidate=async candidate=>{
-      try{
-        await originalAdd(candidate);
-        iceApply.applied++;
-      }catch(error){
-        iceApply.failed++;
-        iceApply.lastError=error?.message||String(error);
-        console.error('[Nyalur] Gagal menerapkan kandidat ICE:',error);
-        try{conn.emit('error',error);}catch{}
-      }
-      publishIceApply();
-    };
-    pc.addIceCandidate=function(candidate){
-      iceApply.received++;
-      if(!pc.remoteDescription){
-        pending.push(candidate);
-        iceApply.queued++;
-        publishIceApply();
-        return Promise.resolve();
-      }
-      publishIceApply();
-      return applyCandidate(candidate);
-    };
-    pc.setRemoteDescription=async function(description){
-      const result=await originalSetRemote(description);
-      while(pending.length) await applyCandidate(pending.shift());
-      publishIceApply();
-      return result;
-    };
-    publishIceApply();
-  }
-
   function installSignalDiagnostics(peer,role){
     if(!peer||peer.__nyalurSignalDiagnostics)return;
     peer.__nyalurSignalDiagnostics=true;
@@ -110,50 +67,13 @@ function createPeerManager() {
     publish();
   }
 
-  function installWebRtcDiagnostics(){
-    const NativePC=globalThis.RTCPeerConnection;
-    if(!NativePC||NativePC.__nyalurInstrumented)return;
-    class NyalurRTCPeerConnection extends NativePC{
-      constructor(...args){
-        super(...args);
-        const pc=this;
-        const d={received:0,applied:0,failed:0,lastError:'-',remoteDescription:false,ice:'new',gathering:'new',signaling:'stable',candidateTypes:{host:0,srflx:0,relay:0,other:0},iceErrors:0,lastIceError:'-'};
-        const publish=()=>update({iceApplyDiagnostics:{...d}});
-        const originalAdd=pc.addIceCandidate.bind(pc);
-        const originalSet=pc.setRemoteDescription.bind(pc);
-        pc.addIceCandidate=async function(candidate){
-          d.received++;
-          const candidateText=candidate?.candidate||'';
-          const typeMatch=candidateText.match(/ typ ([a-z]+)/i);
-          const candidateType=(typeMatch?.[1]||'other').toLowerCase();
-          if(Object.prototype.hasOwnProperty.call(d.candidateTypes,candidateType))d.candidateTypes[candidateType]++;
-          else d.candidateTypes.other++;
-          d.remoteDescription=!!pc.remoteDescription;publish();
-          try{const result=await originalAdd(candidate);d.applied++;publish();return result;}
-          catch(error){d.failed++;d.lastError=error?.message||String(error);publish();throw error;}
-        };
-        pc.setRemoteDescription=async function(description){
-          const result=await originalSet(description);d.remoteDescription=!!pc.remoteDescription;publish();return result;
-        };
-        pc.addEventListener('iceconnectionstatechange',()=>{d.ice=pc.iceConnectionState;publish();});
-        pc.addEventListener('icegatheringstatechange',()=>{d.gathering=pc.iceGatheringState;publish();});
-        pc.addEventListener('signalingstatechange',()=>{d.signaling=pc.signalingState;publish();});
-        pc.addEventListener('icecandidateerror',event=>{d.iceErrors++;d.lastIceError='code '+(event.errorCode||'?')+' '+(event.errorText||'')+' url '+(event.url||'');publish();});
-        publish();
-      }
-    }
-    Object.defineProperty(NyalurRTCPeerConnection,'__nyalurInstrumented',{value:true});
-    globalThis.RTCPeerConnection=NyalurRTCPeerConnection;
-  }
-
   function cleanup(){if(peerInstance){try{peerInstance.destroy();}catch{} peerInstance=null;}}
-  function init(){return new Promise((resolve,reject)=>{cleanup(); installWebRtcDiagnostics(); const deviceName=getDeviceName(); update({status:'connecting',error:null,deviceName,roomCode:null}); peerInstance=new Peer(peerConfig); bindEvents(peerInstance,resolve,reject);});}
-  function initAsReceiver(retries=3){return new Promise((resolve,reject)=>{cleanup(); installWebRtcDiagnostics(); const deviceName=getDeviceName(); const roomCode=generateRoomCode(); const peerId=ROOM_PREFIX+roomCode; update({status:'connecting',error:null,deviceName,roomCode}); peerInstance=new Peer(peerId,peerConfig);
+  function init(){return new Promise((resolve,reject)=>{cleanup(); const deviceName=getDeviceName(); update({status:'connecting',error:null,deviceName,roomCode:null}); peerInstance=new Peer(peerConfig); bindEvents(peerInstance,resolve,reject);});}
+  function initAsReceiver(retries=3){return new Promise((resolve,reject)=>{cleanup(); const deviceName=getDeviceName(); const roomCode=generateRoomCode(); const peerId=ROOM_PREFIX+roomCode; update({status:'connecting',error:null,deviceName,roomCode}); peerInstance=new Peer(peerId,peerConfig);
     peerInstance.on('open',id=>{installSignalDiagnostics(peerInstance,'receiver');update({peer:peerInstance,peerId:id,roomCode,status:'connected'});resolve({peerId:id,roomCode});});
     peerInstance.on('error',err=>{if(err.type==='unavailable-id'&&retries>0){cleanup();initAsReceiver(retries-1).then(resolve).catch(reject);return;} update({status:'error',error:err.message||String(err)});reject(err);});
     peerInstance.on('disconnected',()=>{update({status:'disconnected'});if(peerInstance&&!peerInstance.destroyed)setTimeout(()=>{try{peerInstance.reconnect();}catch{}},3000);});
     peerInstance.on('connection',conn=>{
-      protectEarlyIceCandidates(conn);
       const pc=conn.peerConnection;
       const diagnostic={phase:'permintaan masuk diterima',ice:'menunggu',gathering:'menunggu',signaling:'menunggu',localCandidates:0,remoteCandidates:0};
       const publish=()=>update({incomingDiagnostics:{...diagnostic}});
@@ -227,7 +147,6 @@ function createPeerManager() {
   function connectTo(remotePeerId){
     if(!peerInstance)throw new Error('Peer belum diinisialisasi');
     const conn=peerInstance.connect(remotePeerId,{reliable:true,serialization:'binary'});
-    protectEarlyIceCandidates(conn);
     return new Promise((resolve,reject)=>{
       let settled=false;
       const detach=()=>{
