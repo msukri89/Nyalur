@@ -20,6 +20,16 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Checkout ICE test branch
+        uses: actions/checkout@v4
+        with:
+          ref: ice-native-ab-test
+          path: preview-src
+      - name: Assemble preview
+        run: |
+          mkdir -p preview
+          rsync -a --exclude='.git' --exclude='.github' preview-src/ preview/
+          rm -rf preview-src
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload artifact
