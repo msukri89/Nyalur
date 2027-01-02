@@ -31,6 +31,12 @@ jobs:
           mkdir -p preview
           rsync -a --exclude='.git' --exclude='.github' preview-src/ preview/
           rm -rf preview-src
+          touch .nojekyll preview/.nojekyll
+          echo "=== PREVIEW FILE CHECK ==="
+          test -f preview/index.html
+          test -f preview/peer-manager.js
+          test -f preview/sw.js
+          find preview -maxdepth 2 -type f | sort | head -40
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload artifact
