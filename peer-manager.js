@@ -90,6 +90,11 @@ function createPeerManager() {
         update({connections:[...state.connections,conn]});
         if(incomingCallback)incomingCallback(conn);
       });
+      conn.on('iceStateChanged',ice=>{
+        diagnostic.ice=ice||'unknown';
+        diagnostic.phase='event iceStateChanged';
+        publish();
+      });
       conn.on('error',err=>{
         diagnostic.phase='error: '+(err?.type||err?.message||'unknown');
         publish();
