@@ -1,5 +1,5 @@
 name: Deploy to GitHub Pages
-# Preview folder is assembled from ice-native-ab-test on each stable deploy.
+# Preview folder is assembled from ice-native-ab-test on each stable deploy; cache version refresh.
 
 on:
   push:
