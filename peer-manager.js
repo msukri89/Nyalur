@@ -67,10 +67,39 @@ function createPeerManager() {
     };
   }
 
+  function installSignalDiagnostics(peer,role){
+    if(!peer||peer.__nyalurSignalDiagnostics)return;
+    peer.__nyalurSignalDiagnostics=true;
+    const counts={role,outCandidate:0,inCandidate:0,outAnswer:0,inAnswer:0,outOffer:0,inOffer:0};
+    const publish=()=>update({signalDiagnostics:{...counts}});
+    const socket=peer.socket;
+    if(socket&&typeof socket.send==='function'){
+      const originalSend=socket.send.bind(socket);
+      socket.send=function(message){
+        if(message&&message.type==='CANDIDATE')counts.outCandidate++;
+        if(message&&message.type==='ANSWER')counts.outAnswer++;
+        if(message&&message.type==='OFFER')counts.outOffer++;
+        publish();
+        return originalSend(message);
+      };
+    }
+    if(typeof peer._handleMessage==='function'){
+      const originalHandle=peer._handleMessage.bind(peer);
+      peer._handleMessage=function(message){
+        if(message&&message.type==='CANDIDATE')counts.inCandidate++;
+        if(message&&message.type==='ANSWER')counts.inAnswer++;
+        if(message&&message.type==='OFFER')counts.inOffer++;
+        publish();
+        return originalHandle(message);
+      };
+    }
+    publish();
+  }
+
   function cleanup(){if(peerInstance){try{peerInstance.destroy();}catch{} peerInstance=null;}}
   function init(){return new Promise((resolve,reject)=>{cleanup(); const deviceName=getDeviceName(); update({status:'connecting',error:null,deviceName,roomCode:null}); peerInstance=new Peer(peerConfig); bindEvents(peerInstance,resolve,reject);});}
   function initAsReceiver(retries=3){return new Promise((resolve,reject)=>{cleanup(); const deviceName=getDeviceName(); const roomCode=generateRoomCode(); const peerId=ROOM_PREFIX+roomCode; update({status:'connecting',error:null,deviceName,roomCode}); peerInstance=new Peer(peerId,peerConfig);
-    peerInstance.on('open',id=>{update({peer:peerInstance,peerId:id,roomCode,status:'connected'});resolve({peerId:id,roomCode});});
+    peerInstance.on('open',id=>{installSignalDiagnostics(peerInstance,'receiver');update({peer:peerInstance,peerId:id,roomCode,status:'connected'});resolve({peerId:id,roomCode});});
     peerInstance.on('error',err=>{if(err.type==='unavailable-id'&&retries>0){cleanup();initAsReceiver(retries-1).then(resolve).catch(reject);return;} update({status:'error',error:err.message||String(err)});reject(err);});
     peerInstance.on('disconnected',()=>{update({status:'disconnected'});if(peerInstance&&!peerInstance.destroyed)setTimeout(()=>{try{peerInstance.reconnect();}catch{}},3000);});
     peerInstance.on('connection',conn=>{
@@ -138,7 +167,7 @@ function createPeerManager() {
     setTimeout(()=>{if(state.status==='connecting'){const e=new Error('Timeout: tidak bisa terhubung ke server');update({status:'error',error:'Timeout koneksi'});reject(e);}},20000);
   });}
   function bindEvents(peer,resolve,reject){
-    peer.on('open',id=>{update({peer,peerId:id,status:'connected'});resolve(id);});
+    peer.on('open',id=>{installSignalDiagnostics(peer,'sender');update({peer,peerId:id,status:'connected'});resolve(id);});
     peer.on('error',err=>{update({status:'error',error:err.message||String(err)});reject(err);});
     peer.on('disconnected',()=>{update({status:'disconnected'});if(peerInstance&&!peerInstance.destroyed)setTimeout(()=>{try{peerInstance.reconnect();}catch{}},3000);});
     peer.on('connection',conn=>{conn.on('open',()=>{update({connections:[...state.connections,conn]});if(incomingCallback)incomingCallback(conn);});});
@@ -226,7 +255,7 @@ function createPeerManager() {
           '; gathering: '+gatheringState+
           '; signaling: '+signalingState+
           '; kandidat: '+candidateInfo+
-          '. TURN nonaktif. Kirim tangkapan layar pesan ini untuk diagnosis.'
+          '. signaling kirim kandidat '+(state.signalDiagnostics?.outCandidate??'?')+'; terima kandidat '+(state.signalDiagnostics?.inCandidate??'?')+'; terima answer '+(state.signalDiagnostics?.inAnswer??'?')+'. TURN nonaktif. Kirim tangkapan layar pesan ini untuk diagnosis.'
         ));
       },30000);
       conn.on('open',onOpen);
