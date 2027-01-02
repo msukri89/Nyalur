@@ -100,21 +100,35 @@ function createPeerManager() {
         const iceState=pc&&pc.iceConnectionState?pc.iceConnectionState:'unknown';
         const gatheringState=pc&&pc.iceGatheringState?pc.iceGatheringState:'unknown';
         const signalingState=pc&&pc.signalingState?pc.signalingState:'unknown';
-        let candidateInfo='tidak tersedia';
+        let candidateInfo='statistik kandidat tidak tersedia';
         try{
           if(pc&&pc.getStats){
             const stats=await pc.getStats();
-            const pairs=[];
+            const localTypes=[];
+            const remoteTypes=[];
+            const pairStates=[];
             stats.forEach(report=>{
-              if(report.type==='candidate-pair'&&report.state==='succeeded'){
+              if(report.type==='local-candidate'){
+                localTypes.push(report.candidateType||'unknown');
+              }else if(report.type==='remote-candidate'){
+                remoteTypes.push(report.candidateType||'unknown');
+              }else if(report.type==='candidate-pair'){
                 const local=stats.get(report.localCandidateId);
                 const remote=stats.get(report.remoteCandidateId);
-                pairs.push((local?.candidateType||'?')+' → '+(remote?.candidateType||'?'));
+                pairStates.push(
+                  (report.state||'unknown')+
+                  (report.nominated?' nominated':'')+
+                  ': '+(local?.candidateType||'?')+' → '+(remote?.candidateType||'?')
+                );
               }
             });
-            candidateInfo=pairs.length?pairs.join(', '):'belum ada pasangan kandidat berhasil';
+            candidateInfo='lokal ['+(localTypes.join(', ')||'0')+
+              ']; remote ['+(remoteTypes.join(', ')||'0')+
+              ']; pasangan ['+(pairStates.join('; ')||'0')+']';
           }
-        }catch{}
+        }catch(error){
+          candidateInfo='gagal membaca statistik ICE: '+(error?.message||'unknown');
+        }
         fail(new Error(
           'Direct P2P gagal setelah 30 detik. ICE: '+iceState+
           '; gathering: '+gatheringState+
